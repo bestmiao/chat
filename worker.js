@@ -17,7 +17,8 @@ const MAX_FILE_SIZE = 25 * 1024 * 1024; // 单个附件最多 25MB(KV 单个值�
 const MAX_ATTS = 3;                    // 每条留言最多 3 个附件
 const MAX_AVATAR_SIZE = 5 * 1024 * 1024;  // 头像最多 5MB
 const MAX_COVER_SIZE = 10 * 1024 * 1024;  // 封面最多 10MB
-const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"];
+const IMAGE_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp", "image/avif", "image/heic", "image/heif"];
+const EXT_TO_TYPE = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".heic": "image/heic", ".heif": "image/heif" };
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -108,10 +109,18 @@ async function saveImage(env, req, key, maxSize) {
   const fd = await req.formData().catch(() => null);
   const file = fd && fd.get("file");
   if (!file || typeof file.arrayBuffer !== "function") return json({ ok: false, error: "没收到图片" }, 400);
-  if (!IMAGE_TYPES.includes(file.type)) return json({ ok: false, error: "只能传图片(jpg/png/gif/webp)" }, 400);
+  let type = file.type || "";
+  if (!IMAGE_TYPES.includes(type)) {
+    // 有些手机/浏览器不报类型或报了不认识的类型,按文件扩展名判断
+    const name = (file.name || "").toLowerCase();
+    const ext = name.slice(name.lastIndexOf("."));
+    if (EXT_TO_TYPE[ext]) type = EXT_TO_TYPE[ext];
+    else return json({ ok: false, error: "只能传图片(jpg/png/gif/webp)" }, 400);
+  }
+  if (type === "image/jpg") type = "image/jpeg";
   if (file.size > maxSize) return json({ ok: false, error: "图片太大,最多 " + (maxSize / 1024 / 1024) + "MB" }, 400);
   await env.BOARD_KV.put(key, await file.arrayBuffer());
-  await env.BOARD_KV.put(key + "meta", JSON.stringify({ type: file.type }));
+  await env.BOARD_KV.put(key + "meta", JSON.stringify({ type: type }));
   return json({ ok: true });
 }
 
