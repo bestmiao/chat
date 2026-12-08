@@ -1,0 +1,698 @@
+// 留言板 Worker (Cloudflare Workers + KV, 单文件, 无需构建)
+// 朋友圈样式:白底、封面、左头像右内容、蓝昵称、照片墙、灰色时间
+// ============================================================
+// 环境变量(在 Cloudflare 后台 Worker → 设置 → 变量 里添加,不要写进代码):
+//   VIEW_PASSWORD   看留言的密码(普通用户只输这个,不用用户名)
+//   ADMIN_USER      管理员用户名
+//   ADMIN_PASSWORD  管理员密码
+// KV 绑定(在 Worker → 设置 → 绑定 里添加):
+//   BOARD_KV        KV 命名空间(存留言、登录会话、附件、头像、封面;单个值最多 25MB)
+// 部署: Cloudflare 后台 → Workers & Pages → 创建 Worker → 把本文件内容粘贴进去 → 部署
+// ============================================================
+
+const SESSION_TTL = 365 * 24 * 3600; // 登录保持 1 年(秒),下次打开直接进,不用输密码
+const MAX_MESSAGES = 200;          // 最多保留 200 条,超出删最旧的
+const MAX_LEN = 500;               // 每条留言最多 500 字
+const MAX_FILE_SIZE = 25 * 1024 * 1024; // 单个附件最多 25MB(KV 单个值上限)
+const MAX_ATTS = 3;                    // 每条留言最多 3 个附件
+const MAX_AVATAR_SIZE = 5 * 1024 * 1024;  // 头像最多 5MB
+const MAX_COVER_SIZE = 10 * 1024 * 1024;  // 封面最多 10MB
+const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"];
+
+function json(data, status = 200, headers = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...headers },
+  });
+}
+
+function getCookie(req, name) {
+  const c = req.headers.get("Cookie") || "";
+  for (const part of c.split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k === name) return decodeURIComponent(v.join("="));
+  }
+  return null;
+}
+
+function newToken() {
+  const b = new Uint8Array(24);
+  crypto.getRandomValues(b);
+  return [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+async function createSession(env, role) {
+  const token = newToken();
+  const exp = Date.now() + SESSION_TTL * 1000;
+  await env.BOARD_KV.put("sess:" + token, JSON.stringify({ role, exp }), { expirationTtl: SESSION_TTL });
+  return token;
+}
+
+async function getSession(env, req) {
+  const token = getCookie(req, "board_session");
+  if (!token) return null;
+  try {
+    const raw = await env.BOARD_KV.get("sess:" + token);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    if (s.exp < Date.now()) return null;
+    return s;
+  } catch {
+    return null;
+  }
+}
+
+function sessionCookie(token) {
+  return "board_session=" + token + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + SESSION_TTL;
+}
+
+function clearCookie() {
+  return "board_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0";
+}
+
+async function loadMessages(env) {
+  const raw = await env.BOARD_KV.get("messages");
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveMessages(env, arr) {
+  await env.BOARD_KV.put("messages", JSON.stringify(arr));
+}
+
+async function storeAttachment(env, file) {
+  if (file.size > MAX_FILE_SIZE) throw new Error("文件太大,单个附件最多 25MB");
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const name = (file.name || "附件").replace(/[\/\\]/g, "_").slice(0, 100);
+  const type = file.type || "application/octet-stream";
+  await env.BOARD_KV.put("att:" + id, await file.arrayBuffer());
+  await env.BOARD_KV.put("attmeta:" + id, JSON.stringify({ name, type, size: file.size }));
+  return { id, name, type, size: file.size };
+}
+
+async function deleteAttachments(env, atts) {
+  if (!atts) return;
+  for (const a of atts) {
+    await env.BOARD_KV.delete("att:" + a.id);
+    await env.BOARD_KV.delete("attmeta:" + a.id);
+  }
+}
+
+// 头像 / 封面:只存图片,存在 KV 里
+async function saveImage(env, req, key, maxSize) {
+  const fd = await req.formData().catch(() => null);
+  const file = fd && fd.get("file");
+  if (!file || typeof file.arrayBuffer !== "function") return json({ ok: false, error: "没收到图片" }, 400);
+  if (!IMAGE_TYPES.includes(file.type)) return json({ ok: false, error: "只能传图片(jpg/png/gif/webp)" }, 400);
+  if (file.size > maxSize) return json({ ok: false, error: "图片太大,最多 " + (maxSize / 1024 / 1024) + "MB" }, 400);
+  await env.BOARD_KV.put(key, await file.arrayBuffer());
+  await env.BOARD_KV.put(key + "meta", JSON.stringify({ type: file.type }));
+  return json({ ok: true });
+}
+
+async function serveImage(env, key) {
+  const metaRaw = await env.BOARD_KV.get(key + "meta");
+  const buf = await env.BOARD_KV.get(key, "arrayBuffer");
+  if (!metaRaw || !buf) return json({ ok: false, error: "not found" }, 404);
+  const meta = JSON.parse(metaRaw);
+  return new Response(buf, {
+    headers: {
+      "Content-Type": meta.type,
+      "Cache-Control": "public, max-age=86400",
+      "Content-Security-Policy": "sandbox",
+    },
+  });
+}
+
+function clientIp(req) {
+  return req.headers.get("CF-Connecting-IP") || req.headers.get("X-Forwarded-For") || "unknown";
+}
+
+// 登录限流: 同一 IP 5 分钟内错 5 次就拦 5 分钟
+async function rateLimited(env, ip) {
+  const key = "rl:" + ip;
+  const raw = await env.BOARD_KV.get(key);
+  const now = Date.now();
+  let rec = raw ? JSON.parse(raw) : { count: 0, start: now };
+  if (now - rec.start > 5 * 60 * 1000) rec = { count: 0, start: now };
+  return rec.count >= 5;
+}
+
+async function noteFail(env, ip) {
+  const key = "rl:" + ip;
+  const raw = await env.BOARD_KV.get(key);
+  const now = Date.now();
+  let rec = raw ? JSON.parse(raw) : { count: 0, start: now };
+  if (now - rec.start > 5 * 60 * 1000) rec = { count: 0, start: now };
+  rec.count++;
+  await env.BOARD_KV.put(key, JSON.stringify(rec), { expirationTtl: 300 });
+}
+
+const HTML = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chat</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:#fff;color:#1a1a1a}
+a{color:#576b95;text-decoration:none}
+.wrap{max-width:600px;margin:0 auto}
+.coverwrap{position:relative;height:200px}
+.cover{position:relative;height:100%;background:linear-gradient(180deg,#8ec5fc 0%,#a8e0b4 100%);overflow:hidden}
+.cover .sun{position:absolute;top:24px;right:64px;width:56px;height:56px;border-radius:50%;background:rgba(255,244,200,.95)}
+.cover .hill{position:absolute;border-radius:50%;background:rgba(255,255,255,.28)}
+.cover .hill.h1{width:340px;height:140px;left:-60px;bottom:-70px}
+.cover .hill.h2{width:280px;height:120px;right:-40px;bottom:-60px}
+.coverwrap .cav{position:absolute;right:16px;bottom:-30px;width:60px;height:60px;border-radius:8px;background:#e63946;color:#fff;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:700;border:2px solid #fff;z-index:2}
+.coverwrap .cname{position:absolute;right:90px;bottom:12px;color:#fff;font-size:17px;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,.35);z-index:2}
+.feed{padding:44px 16px 40px}
+.post{margin-bottom:8px}
+.post textarea{width:100%;border:0;outline:none;resize:vertical;font-size:15px;font-family:inherit;line-height:1.6;min-height:64px;background:transparent}
+.attach{display:block;border:1.5px dashed #d0d0d8;border-radius:8px;text-align:center;padding:12px;color:#666;font-size:14px;cursor:pointer;margin:8px 0}
+.tools{display:flex;gap:8px;margin:8px 0}
+.tools .attach{flex:1;margin:0}
+.emobtn{flex:none;width:44px;border:1.5px dashed #d0d0d8;border-radius:8px;background:#fff;font-size:20px;cursor:pointer}
+.replybox .emobtn{width:38px;border:0;background:#f7f7f7;font-size:18px}
+#emojiPanel{position:fixed;z-index:60;background:#fff;border:1px solid #e0e0e0;border-radius:12px;box-shadow:0 4px 24px rgba(0,0,0,.18);padding:10px;width:288px;display:grid;grid-template-columns:repeat(8,1fr);gap:2px}
+#emojiPanel .emo{font-size:24px;text-align:center;padding:6px 0;cursor:pointer;border-radius:8px}
+#emojiPanel .emo:hover{background:#f0f0f0}
+.filelist{font-size:13px;color:#666;margin:0 0 8px}
+.filelist div{padding:2px 0}
+.btn{width:100%;padding:13px;border:0;border-radius:8px;background:#07c160;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+.btn:disabled{opacity:.6}
+.msg{display:flex;gap:10px;padding:16px 0;border-bottom:1px solid #ededed}
+.msg .av{width:40px;height:40px;border-radius:6px;flex:none;background:#e63946;color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:700}
+.msg .bd{flex:1;min-width:0}
+.msg .nick{color:#576b95;font-size:15px;font-weight:700}
+.msg .text{font-size:15px;line-height:1.6;white-space:pre-wrap;word-break:break-word;margin-top:2px}
+.msg .pics{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.msg .pics img{border-radius:4px;cursor:pointer;object-fit:cover;display:block}
+.msg .pics.one img{width:200px;height:133px}
+.msg .pics.two img{width:calc(50% - 3px);aspect-ratio:1}
+.msg .pics.three img{width:calc(33.333% - 4px);aspect-ratio:1}
+.msg .file{display:inline-block;margin-top:8px;background:#f7f7f7;border-radius:6px;padding:8px 12px;color:#576b95;font-size:14px}
+.msg .meta{display:flex;justify-content:space-between;align-items:center;margin-top:8px;color:#9a9aa5;font-size:12px}
+.msg .meta button{background:none;border:0;color:#576b95;font-size:12px;cursor:pointer;padding:0}
+.msg .meta .mact button{margin-left:12px}
+.morewrap{position:relative;display:inline-block}
+.msg .meta .mact .morebtn{background:#ededed;border-radius:4px;padding:3px 10px;font-size:13px;color:#555;letter-spacing:2px;line-height:1.2}
+.msg .meta .morepop{position:absolute;right:0;bottom:calc(100% + 8px);background:#4c4c4c;border-radius:6px;padding:4px 0;white-space:nowrap;z-index:10;box-shadow:0 2px 12px rgba(0,0,0,.2)}
+.msg .meta .morepop button{background:none;border:0;color:#fff;font-size:14px;padding:8px 18px;cursor:pointer}
+.replies{background:#f7f7f7;border-radius:8px;padding:6px 10px;margin-top:10px}
+.reply{font-size:14px;line-height:1.6;padding:3px 0;word-break:break-word}
+.reply .rnick{color:#576b95;font-weight:700}
+.reply .rtime{color:#9a9aa5;font-size:12px}
+.reply .rdel{background:none;border:0;color:#576b95;font-size:12px;cursor:pointer;padding:0;margin-left:4px}
+.replybox{display:flex;gap:8px;margin-top:10px}
+.replybox input{border:0;background:#f7f7f7;border-radius:8px;padding:9px 10px;font-size:14px;outline:none;font-family:inherit}
+.replybox .rnick-in{width:88px;flex:none}
+.replybox .rtext-in{flex:1;min-width:0}
+.replybox .rsend{flex:none;width:56px;border:0;border-radius:8px;background:#07c160;color:#fff;font-size:14px;font-weight:700;cursor:pointer}
+.login{padding:56px 24px 0;text-align:center}
+.login .av{width:90px;height:90px;border-radius:16px;margin:0 auto;background:#e63946;color:#fff;display:flex;align-items:center;justify-content:center;font-size:42px;font-weight:700}
+.login .nm{font-size:17px;font-weight:700;margin:14px 0 32px}
+.login input{width:100%;padding:14px;border:0;border-radius:10px;background:#f7f7f7;font-size:16px;outline:none;margin-bottom:12px}
+.login .err{color:#e63946;min-height:20px;font-size:14px}
+.foot{text-align:center;color:#9a9aa5;font-size:14px;padding:24px 0 40px}
+.foot span{cursor:pointer;margin:0 8px}
+.setrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid #ededed;font-size:14px}
+.setrow input{flex:1;min-width:0}
+.setrow button{border:1px solid #d0d0d8;background:#fff;border-radius:6px;padding:6px 10px;font-size:13px;cursor:pointer}
+.viewer{position:fixed;inset:0;background:rgba(0,0,0,.9);display:flex;align-items:center;justify-content:center;z-index:50}
+.viewer img{max-width:92vw;max-height:92vh}
+.empty{text-align:center;color:#9a9aa5;padding:40px 0;font-size:14px}
+@media (max-width:600px){.coverwrap{height:52vw}.feed{padding-top:40px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div id="loginBox" class="login" style="display:none">
+<input type="password" id="viewPw" placeholder="密码" autocomplete="current-password">
+<button class="btn" id="viewLoginBtn">进入</button>
+<div class="err" id="viewErr"></div>
+<div class="foot"><span id="toAdmin1">管理员登录</span></div>
+</div>
+<div id="adminLoginBox" class="login" style="display:none">
+<div class="av"><span>管</span></div>
+<div class="nm">admin</div>
+<input id="adminUser" placeholder="用户名" autocomplete="username">
+<input type="password" id="adminPw" placeholder="密码" autocomplete="current-password">
+<button class="btn" id="adminLoginBtn">登录</button>
+<div class="err" id="adminErr"></div>
+<div class="foot"><span id="backLink">返回</span></div>
+</div>
+<div id="board" style="display:none">
+<div class="coverwrap">
+<div class="cover">
+<div class="sun"></div><div class="hill h1"></div><div class="hill h2"></div>
+</div>
+<div class="cav"><span>管</span></div>
+<div class="cname">admin</div>
+</div>
+<div class="feed">
+<div id="postBox" class="post" style="display:none">
+<textarea id="msgText" rows="3" maxlength="500" placeholder="写点什么…"></textarea>
+<div class="tools"><label class="attach" for="msgFiles">+ 添加图片 / 附件</label><button class="emobtn" id="msgEmoBtn" type="button">😀</button></div>
+<input type="file" id="msgFiles" multiple style="display:none">
+<div class="filelist" id="fileList"></div>
+<button class="btn" id="postBtn">发布留言</button>
+</div>
+<div id="settingsBox" style="display:none">
+<div class="setrow">头像 <input type="file" id="avatarFile" accept="image/*"><button id="saveAvatar">保存</button><button id="delAvatar">恢复默认</button></div>
+<div class="setrow">封面 <input type="file" id="coverFile" accept="image/*"><button id="saveCover">保存</button><button id="delCover">恢复默认</button></div>
+</div>
+<div id="list"></div>
+<div class="foot"><span id="toSettings" style="display:none">头像设置</span><span id="logoutBtn">退出</span></div>
+</div>
+</div>
+</div>
+<div id="viewer" class="viewer" style="display:none"><img id="viewerImg"></div>
+<script>
+var ROLE = null;
+var HAS_AV = false, HAS_COVER = false;
+function el(id){ return document.getElementById(id); }
+function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+function fmtTime(t){ var d=new Date(t); function p(n){ return (n<10?"0":"")+n; } return p(d.getMonth()+1)+"-"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes()); }
+function fmtSize(n){ if(n>=1048576) return (n/1048576).toFixed(1)+"MB"; if(n>=1024) return Math.round(n/1024)+"KB"; return n+"B"; }
+var EMOJIS=["😀","😁","😂","🤣","😊","😍","🥰","😘","😎","😭","😡","😱","🤔","😴","😷","🤯","🥳","😅","😉","😋","😜","🤪","😇","🤗","🙃","😌","😔","😢","😤","🤤","😈","👍","👎","👏","🙏","👌","✌️","🤞","👋","💪","❤️","💔","💯","🔥","🎉","🎂","⚽","🌹","🍕","☕","🍺","🌙","⭐","💡","🎵"];
+var emoTarget=null, emoPanel=null;
+function buildEmojiPanel(){
+  emoPanel=document.createElement("div");
+  emoPanel.id="emojiPanel";
+  emoPanel.style.display="none";
+  var h="";
+  for(var i=0;i<EMOJIS.length;i++) h+='<span class="emo">'+EMOJIS[i]+'</span>';
+  emoPanel.innerHTML=h;
+  document.body.appendChild(emoPanel);
+  emoPanel.addEventListener("click",function(e){
+    var t=e.target;
+    if(t.classList && t.classList.contains("emo") && emoTarget){
+      var inp=emoTarget, s=inp.selectionStart, e2=inp.selectionEnd, v=inp.value;
+      inp.value=v.slice(0,s)+t.textContent+v.slice(e2);
+      var pos=s+t.textContent.length;
+      inp.focus();
+      try{ inp.setSelectionRange(pos,pos); }catch(err){}
+    }
+  });
+}
+function toggleEmojiPanel(targetInput, anchorBtn){
+  if(!emoPanel) buildEmojiPanel();
+  if(emoPanel.style.display!=="none" && emoTarget===targetInput){
+    emoPanel.style.display="none"; emoTarget=null; return;
+  }
+  emoTarget=targetInput;
+  var r=anchorBtn.getBoundingClientRect();
+  emoPanel.style.display="block";
+  var pw=emoPanel.offsetWidth, ph=emoPanel.offsetHeight;
+  var left=Math.max(8, Math.min(window.innerWidth-pw-8, r.left));
+  var top=r.bottom+6;
+  if(r.bottom+6+ph>window.innerHeight) top=r.top-ph-6;
+  if(top<8) top=8;
+  emoPanel.style.left=left+"px";
+  emoPanel.style.top=top+"px";
+}
+document.addEventListener("click", function(e){
+  var b=e.target && e.target.closest ? e.target.closest(".emobtn") : null;
+  if(b){
+    var box=b.closest(".replybox");
+    var target=box ? box.querySelector(".rtext-in") : el("msgText");
+    if(target) toggleEmojiPanel(target, b);
+    return;
+  }
+  if(emoPanel && emoPanel.style.display!=="none" && !emoPanel.contains(e.target)){
+    emoPanel.style.display="none"; emoTarget=null;
+  }
+});
+function paintAvatars(){ if(!HAS_AV) return; var els=document.querySelectorAll(".av,.cav"); for(var i=0;i<els.length;i++){ var e=els[i]; e.style.backgroundImage="url(/api/avatar)"; e.style.backgroundSize="cover"; e.style.backgroundPosition="center"; var s=e.querySelector("span"); if(s) s.remove(); } }
+function paintCover(){ if(!HAS_COVER) return; var c=document.querySelector(".cover"); c.style.backgroundImage="url(/api/cover)"; c.style.backgroundSize="cover"; c.style.backgroundPosition="center"; var ds=c.querySelectorAll(".sun,.hill"); for(var i=0;i<ds.length;i++) ds[i].style.display="none"; }
+function preload(url, cb){ var im=new Image(); im.onload=function(){ cb(true); }; im.onerror=function(){ cb(false); }; im.src=url; }
+preload("/api/avatar", function(ok){ HAS_AV=ok; paintAvatars(); });
+preload("/api/cover", function(ok){ HAS_COVER=ok; paintCover(); });
+function show(id){ var ids=["loginBox","adminLoginBox","board"]; for(var i=0;i<ids.length;i++) el(ids[i]).style.display = ids[i]===id ? "block" : "none"; }
+async function api(path, opts){ var r=await fetch(path, opts||{}); var d={}; try{ d=await r.json(); }catch(e){} return {status:r.status, data:d}; }
+async function checkLogin(){ var r=await api("/api/me"); if(r.data && r.data.role){ showBoard(r.data.role); } else { show("loginBox"); } }
+function showBoard(role){ ROLE=role; show("board"); el("postBox").style.display = role==="admin" ? "block" : "none"; el("toSettings").style.display = role==="admin" ? "inline" : "none"; loadMsgs(); }
+async function loadMsgs(){ var r=await api("/api/messages"); if(r.status===401){ show("loginBox"); return; } renderList(r.data.messages||[]); }
+function renderList(msgs){
+  var h="";
+  if(!msgs.length) h='<div class="empty">还没有留言</div>';
+  for(var i=0;i<msgs.length;i++){
+    var m=msgs[i];
+    var imgs=[], files=[];
+    (m.atts||[]).forEach(function(a){ if(a.type && a.type.indexOf("image/")===0) imgs.push(a); else files.push(a); });
+    var pics="";
+    if(imgs.length){
+      var cls = imgs.length===1 ? "one" : imgs.length===2 ? "two" : "three";
+      pics='<div class="pics '+cls+'">';
+      imgs.forEach(function(a){ pics+='<img src="/api/att/'+a.id+'" data-full="/api/att/'+a.id+'" alt="'+esc(a.name)+'">'; });
+      pics+='</div>';
+    }
+    var fl="";
+    files.forEach(function(a){ fl+='<a class="file" href="/api/att/'+a.id+'" target="_blank">附件: '+esc(a.name)+' ('+fmtSize(a.size)+')</a>'; });
+    var del = ROLE==="admin" ? '<button class="del" data-id="'+m.id+'">删除</button>' : "";
+    var reps="";
+    (m.replies||[]).forEach(function(rp){
+      var rdel = ROLE==="admin" ? ' <button class="rdel" data-mid="'+m.id+'" data-rid="'+rp.id+'">删除</button>' : "";
+      reps+='<div class="reply"><span class="rnick">'+esc(rp.nick)+'</span>：'+esc(rp.text)+' <span class="rtime">'+fmtTime(rp.time)+'</span>'+rdel+'</div>';
+    });
+    var repbox = reps ? '<div class="replies">'+reps+'</div>' : "";
+    var nick = localStorage.getItem("board_nick") || (ROLE==="admin" ? "admin" : "");
+    h+='<div class="msg"><div class="av"><span>管</span></div><div class="bd"><div class="nick">admin</div><div class="text">'+esc(m.text)+'</div>'+pics+fl+'<div class="meta"><span>'+fmtTime(m.time)+'</span><span class="mact"><span class="morewrap"><button class="morebtn" data-id="'+m.id+'">••</button><span class="morepop" data-mid="'+m.id+'" style="display:none"><button class="commentbtn" data-id="'+m.id+'">评论</button></span></span>'+del+'</span></div>'+repbox+'<div class="replybox" data-mid="'+m.id+'" style="display:none"><input class="rnick-in" placeholder="昵称" maxlength="20" value="'+esc(nick)+'"><input class="rtext-in" placeholder="写个回复…" maxlength="200"><button class="emobtn" type="button">😀</button><button class="rsend" data-id="'+m.id+'">发送</button></div></div></div>';
+  }
+  el("list").innerHTML=h;
+  paintAvatars();
+}
+el("viewLoginBtn").onclick=async function(){
+  var r=await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:el("viewPw").value})});
+  if(r.status===200){ el("viewErr").textContent=""; el("viewPw").value=""; showBoard("view"); }
+  else { el("viewErr").textContent=(r.data&&r.data.error)||"密码不对"; }
+};
+el("viewPw").addEventListener("keydown", function(e){ if(e.key==="Enter") el("viewLoginBtn").click(); });
+el("toAdmin1").onclick=function(){ show("adminLoginBox"); };
+el("backLink").onclick=function(){ show("loginBox"); };
+el("adminLoginBtn").onclick=async function(){
+  var r=await api("/api/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:el("adminUser").value,password:el("adminPw").value})});
+  if(r.status===200){ el("adminErr").textContent=""; el("adminPw").value=""; showBoard("admin"); }
+  else { el("adminErr").textContent=(r.data&&r.data.error)||"登录失败"; }
+};
+el("logoutBtn").onclick=async function(){ await api("/api/logout",{method:"POST"}); location.reload(); };
+el("msgFiles").addEventListener("change", function(){
+  var fs=el("msgFiles").files; var h="";
+  for(var i=0;i<fs.length;i++) h+="<div>"+esc(fs[i].name)+" ("+fmtSize(fs[i].size)+")</div>";
+  el("fileList").innerHTML=h;
+});
+el("postBtn").onclick=async function(){
+  var text=el("msgText").value.trim();
+  var fs=el("msgFiles").files;
+  if(!text && !fs.length){ alert("写点什么或加个附件"); return; }
+  if(fs.length>3){ alert("一次最多 3 个附件"); return; }
+  var fd=new FormData();
+  fd.append("text", text);
+  for(var i=0;i<fs.length;i++){ if(fs[i].size>25*1024*1024){ alert("单个附件最多 25MB"); return; } fd.append("files", fs[i]); }
+  var b=el("postBtn"); b.disabled=true;
+  var r=await fetch("/api/messages",{method:"POST",body:fd});
+  b.disabled=false;
+  if(r.status===200){ el("msgText").value=""; el("msgFiles").value=""; el("fileList").innerHTML=""; loadMsgs(); }
+  else { var d={}; try{ d=await r.json(); }catch(e){} alert((d&&d.error)||"发送失败"); }
+};
+el("list").addEventListener("click", async function(e){
+  var t=e.target;
+  if(t.classList && t.classList.contains("del")){
+    if(!confirm("删掉这条留言?")) return;
+    var r=await api("/api/messages/"+t.getAttribute("data-id"),{method:"DELETE"});
+    if(r.status===200) loadMsgs(); else alert("删除失败");
+    return;
+  }
+  if(t.classList && t.classList.contains("morebtn")){
+    var mid=t.getAttribute("data-id");
+    var pops=document.querySelectorAll(".morepop");
+    for(var i=0;i<pops.length;i++){
+      var pp=pops[i];
+      if(pp.getAttribute("data-mid")===mid){ pp.style.display = pp.style.display==="none" ? "block" : "none"; }
+      else pp.style.display="none";
+    }
+    return;
+  }
+  if(t.classList && t.classList.contains("commentbtn")){
+    var mid3=t.getAttribute("data-id");
+    var pops2=document.querySelectorAll(".morepop");
+    for(var j=0;j<pops2.length;j++) pops2[j].style.display="none";
+    var box3=document.querySelector('.replybox[data-mid="'+mid3+'"]');
+    var boxes3=document.querySelectorAll(".replybox");
+    for(var k=0;k<boxes3.length;k++){ if(boxes3[k]!==box3) boxes3[k].style.display="none"; }
+    box3.style.display="flex";
+    var inp3=box3.querySelector(".rtext-in");
+    if(inp3) inp3.focus();
+    return;
+  }
+  if(t.classList && t.classList.contains("rsend")){
+    var mid2=t.getAttribute("data-id");
+    var box=document.querySelector('.replybox[data-mid="'+mid2+'"]');
+    var nickIn=box.querySelector(".rnick-in");
+    var textIn=box.querySelector(".rtext-in");
+    var nick=nickIn.value.trim();
+    var text=textIn.value.trim();
+    if(!text){ alert("写点回复内容"); return; }
+    var r=await api("/api/messages/"+mid2+"/replies",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({nick:nick,text:text})});
+    if(r.status===200){ if(nick) localStorage.setItem("board_nick", nick); loadMsgs(); }
+    else alert((r.data&&r.data.error)||"回复失败");
+    return;
+  }
+  if(t.classList && t.classList.contains("rdel")){
+    if(!confirm("删掉这条回复?")) return;
+    var r2=await api("/api/messages/"+t.getAttribute("data-mid")+"/replies/"+t.getAttribute("data-rid"),{method:"DELETE"});
+    if(r2.status===200) loadMsgs(); else alert("删除失败");
+    return;
+  }
+  if(t.tagName==="IMG" && t.getAttribute("data-full")){
+    el("viewerImg").src=t.getAttribute("data-full");
+    el("viewer").style.display="flex";
+  }
+});
+document.addEventListener("click", function(e){
+  var t=e.target;
+  if(t.classList && (t.classList.contains("morebtn") || t.classList.contains("commentbtn"))) return;
+  var pops=document.querySelectorAll(".morepop");
+  for(var i=0;i<pops.length;i++) pops[i].style.display="none";
+});
+el("list").addEventListener("keydown", function(e){
+  if(e.key==="Enter" && e.target.classList && e.target.classList.contains("rtext-in")){
+    var box=e.target.closest(".replybox");
+    var btn=box.querySelector(".rsend");
+    if(btn) btn.click();
+  }
+});
+el("viewer").onclick=function(){ el("viewer").style.display="none"; el("viewerImg").src=""; };
+el("toSettings").onclick=function(){ var b=el("settingsBox"); b.style.display = b.style.display==="none" ? "block" : "none"; };
+async function saveImage(kind){
+  var inp = kind==="avatar" ? el("avatarFile") : el("coverFile");
+  if(!inp.files.length){ alert("先选一张图"); return; }
+  var fd=new FormData(); fd.append("file", inp.files[0]);
+  var r=await fetch("/api/settings/"+kind,{method:"POST",body:fd});
+  if(r.status===200){ location.reload(); }
+  else { var d={}; try{ d=await r.json(); }catch(e){} alert((d&&d.error)||"保存失败"); }
+}
+el("saveAvatar").onclick=function(){ saveImage("avatar"); };
+el("saveCover").onclick=function(){ saveImage("cover"); };
+el("delAvatar").onclick=async function(){ var r=await api("/api/settings/avatar",{method:"DELETE"}); if(r.status===200) location.reload(); else alert("恢复失败"); };
+el("delCover").onclick=async function(){ var r=await api("/api/settings/cover",{method:"DELETE"}); if(r.status===200) location.reload(); else alert("恢复失败"); };
+checkLogin();
+</script>
+</body>
+</html>`;
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const path = url.pathname;
+
+    if (path === "/" || path === "/index.html") {
+      return new Response(HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    // 以下接口都需要 KV;没绑 KV 时直接报错,免得静默失败
+    if (!env.BOARD_KV) {
+      return json({ ok: false, error: "KV 未绑定(BOARD_KV)" }, 500);
+    }
+
+    if (path === "/api/me") {
+      const s = await getSession(env, req);
+      return json({ role: s ? s.role : null });
+    }
+
+    if (path === "/api/login" && req.method === "POST") {
+      const ip = clientIp(req);
+      if (await rateLimited(env, ip)) return json({ ok: false, error: "试得太多了,5 分钟后再试" }, 429);
+      const body = await req.json().catch(() => ({}));
+      if (typeof body.password === "string" && body.password && env.VIEW_PASSWORD && body.password === env.VIEW_PASSWORD) {
+        const token = await createSession(env, "view");
+        return json({ ok: true, role: "view" }, 200, { "Set-Cookie": sessionCookie(token) });
+      }
+      await noteFail(env, ip);
+      return json({ ok: false, error: "密码不对" }, 401);
+    }
+
+    if (path === "/api/admin/login" && req.method === "POST") {
+      const ip = clientIp(req);
+      if (await rateLimited(env, ip)) return json({ ok: false, error: "试得太多了,5 分钟后再试" }, 429);
+      const body = await req.json().catch(() => ({}));
+      if (
+        env.ADMIN_USER && env.ADMIN_PASSWORD &&
+        body.username === env.ADMIN_USER &&
+        typeof body.password === "string" && body.password && body.password === env.ADMIN_PASSWORD
+      ) {
+        const token = await createSession(env, "admin");
+        return json({ ok: true, role: "admin" }, 200, { "Set-Cookie": sessionCookie(token) });
+      }
+      await noteFail(env, ip);
+      return json({ ok: false, error: "账号或密码不对" }, 401);
+    }
+
+    if (path === "/api/logout" && req.method === "POST") {
+      const token = getCookie(req, "board_session");
+      if (token) await env.BOARD_KV.delete("sess:" + token);
+      return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
+    }
+
+    // ---------- 头像 / 封面:公开取,只有管理员能改 ----------
+    if (path === "/api/avatar" && req.method === "GET") return serveImage(env, "avatar");
+    if (path === "/api/cover" && req.method === "GET") return serveImage(env, "cover");
+    if (path === "/api/settings/avatar" && req.method === "POST") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能换头像" }, 403);
+      return saveImage(env, req, "avatar", MAX_AVATAR_SIZE);
+    }
+    if (path === "/api/settings/cover" && req.method === "POST") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能换封面" }, 403);
+      return saveImage(env, req, "cover", MAX_COVER_SIZE);
+    }
+    if (path === "/api/settings/avatar" && req.method === "DELETE") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能换头像" }, 403);
+      await env.BOARD_KV.delete("avatar");
+      await env.BOARD_KV.delete("avatarmeta");
+      return json({ ok: true });
+    }
+    if (path === "/api/settings/cover" && req.method === "DELETE") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能换封面" }, 403);
+      await env.BOARD_KV.delete("cover");
+      await env.BOARD_KV.delete("covermeta");
+      return json({ ok: true });
+    }
+
+    if (path === "/api/messages" && req.method === "GET") {
+      const s = await getSession(env, req);
+      if (!s) return json({ ok: false, error: "先登录" }, 401);
+      const msgs = await loadMessages(env);
+      return json({ ok: true, messages: msgs.slice().reverse() });
+    }
+
+    if (path.startsWith("/api/att/") && req.method === "GET") {
+      const s = await getSession(env, req);
+      if (!s) return json({ ok: false, error: "先登录" }, 401);
+      const id = decodeURIComponent(path.slice("/api/att/".length));
+      if (!/^[0-9a-z]+$/.test(id)) return json({ ok: false, error: "not found" }, 404);
+      const metaRaw = await env.BOARD_KV.get("attmeta:" + id);
+      const buf = await env.BOARD_KV.get("att:" + id, "arrayBuffer");
+      if (!metaRaw || !buf) return json({ ok: false, error: "not found" }, 404);
+      const meta = JSON.parse(metaRaw);
+      const inline = /^(image\/(jpeg|png|gif|webp|avif)|application\/pdf)$/.test(meta.type);
+      const disp = inline
+        ? "inline"
+        : "attachment; filename*=UTF-8''" + encodeURIComponent(meta.name);
+      return new Response(buf, {
+        headers: {
+          "Content-Type": inline ? meta.type : "application/octet-stream",
+          "Content-Disposition": disp,
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "sandbox",
+          "Cache-Control": "private, max-age=3600",
+        },
+      });
+    }
+
+    if (path === "/api/messages" && req.method === "POST") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能发留言" }, 403);
+      let text = "";
+      let files = [];
+      const ct = req.headers.get("Content-Type") || "";
+      if (ct.includes("multipart/form-data")) {
+        const fd = await req.formData();
+        text = (fd.get("text") || "").toString();
+        files = fd.getAll("files").filter((f) => f && typeof f.arrayBuffer === "function");
+      } else {
+        const body = await req.json().catch(() => ({}));
+        text = typeof body.text === "string" ? body.text : "";
+      }
+      if (!text.trim() && files.length === 0) return json({ ok: false, error: "留言不能为空" }, 400);
+      if (files.length > MAX_ATTS) return json({ ok: false, error: "一次最多 " + MAX_ATTS + " 个附件" }, 400);
+      let atts = [];
+      try {
+        for (const f of files) atts.push(await storeAttachment(env, f));
+      } catch (e) {
+        await deleteAttachments(env, atts);
+        return json({ ok: false, error: e.message || "附件保存失败" }, 400);
+      }
+      const msgs = await loadMessages(env);
+      const msg = {
+        id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+        text: text.trim().slice(0, MAX_LEN),
+        time: Date.now(),
+        atts,
+      };
+      msgs.push(msg);
+      while (msgs.length > MAX_MESSAGES) {
+        const old = msgs.shift();
+        await deleteAttachments(env, old.atts);
+      }
+      await saveMessages(env, msgs);
+      return json({ ok: true, message: msg });
+    }
+
+    // ---------- 回复:看留言的人和管理员都能回,昵称存在自己浏览器里 ----------
+    if (path.startsWith("/api/messages/") && path.endsWith("/replies") && req.method === "POST") {
+      const s = await getSession(env, req);
+      if (!s) return json({ ok: false, error: "先登录" }, 401);
+      const mid = decodeURIComponent(path.slice("/api/messages/".length, -"/replies".length));
+      const body = await req.json().catch(() => ({}));
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      if (!text) return json({ ok: false, error: "回复不能为空" }, 400);
+      let nick = typeof body.nick === "string" ? body.nick.trim() : "";
+      if (!nick) nick = s.role === "admin" ? "admin" : "访客";
+      const msgs = await loadMessages(env);
+      const msg = msgs.find((m) => m.id === mid);
+      if (!msg) return json({ ok: false, error: "没找到这条留言" }, 404);
+      if (!msg.replies) msg.replies = [];
+      const reply = {
+        id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+        nick: nick.slice(0, 20),
+        text: text.slice(0, 200),
+        time: Date.now(),
+      };
+      msg.replies.push(reply);
+      await saveMessages(env, msgs);
+      return json({ ok: true, reply });
+    }
+
+    if (path.includes("/replies/") && req.method === "DELETE") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能删回复" }, 403);
+      const parts = path.split("/");
+      const mid = decodeURIComponent(parts[3] || "");
+      const rid = decodeURIComponent(parts[5] || "");
+      const msgs = await loadMessages(env);
+      const msg = msgs.find((m) => m.id === mid);
+      if (!msg || !msg.replies) return json({ ok: false, error: "没找到这条回复" }, 404);
+      const next = msg.replies.filter((r) => r.id !== rid);
+      if (next.length === msg.replies.length) return json({ ok: false, error: "没找到这条回复" }, 404);
+      msg.replies = next;
+      await saveMessages(env, msgs);
+      return json({ ok: true });
+    }
+
+    if (path.startsWith("/api/messages/") && req.method === "DELETE") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能删留言" }, 403);
+      const id = decodeURIComponent(path.slice("/api/messages/".length));
+      const msgs = await loadMessages(env);
+      const removed = msgs.find((m) => m.id === id);
+      const next = msgs.filter((m) => m.id !== id);
+      if (next.length === msgs.length) return json({ ok: false, error: "没找到这条留言" }, 404);
+      if (removed) await deleteAttachments(env, removed.atts);
+      await saveMessages(env, next);
+      return json({ ok: true });
+    }
+
+    return json({ ok: false, error: "not found" }, 404);
+  },
+};
