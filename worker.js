@@ -6,7 +6,7 @@
 //   ADMIN_USER      管理员用户名
 //   ADMIN_PASSWORD  管理员密码
 // KV 绑定(在 Worker → 设置 → 绑定 里添加):
-//   BOARD_KV        KV 命名空间(存留言、登录会话、附件、头像、封面;单个值最多 25MB)
+//   BOARD_KV        KV 命名空间(存留言、登录会话、附件、头像、封面、管理员昵称;单个值最多 25MB)
 // 部署: Cloudflare 后台 → Workers & Pages → 创建 Worker → 把本文件内容粘贴进去 → 部署
 // ============================================================
 
@@ -84,6 +84,13 @@ async function loadMessages(env) {
 
 async function saveMessages(env, arr) {
   await env.BOARD_KV.put("messages", JSON.stringify(arr));
+}
+
+// 管理员昵称:存在 KV 里,默认 "admin";改的是显示的名字,登录用户名不变
+const DEFAULT_NICK = "admin";
+async function loadNick(env) {
+  const v = await env.BOARD_KV.get("admin_nick");
+  return v || DEFAULT_NICK;
 }
 
 async function storeAttachment(env, file) {
@@ -210,6 +217,11 @@ a{color:#576b95;text-decoration:none}
 .msg .meta{display:flex;justify-content:space-between;align-items:center;margin-top:8px;color:#9a9aa5;font-size:12px}
 .msg .meta button{background:none;border:0;color:#576b95;font-size:12px;cursor:pointer;padding:0}
 .msg .meta .mact button{margin-left:12px}
+.msg .editbox{width:100%;border:0;outline:none;resize:vertical;font-size:15px;font-family:inherit;line-height:1.6;min-height:64px;background:#f7f7f7;border-radius:8px;padding:10px;margin-top:2px}
+.msg .editbtns{display:flex;gap:8px;margin-top:8px}
+.msg .editbtns button{border:0;border-radius:8px;padding:8px 18px;font-size:14px;font-weight:700;cursor:pointer}
+.msg .editbtns .esave{background:#07c160;color:#fff}
+.msg .editbtns .ecancel{background:#f7f7f7;color:#555}
 .morewrap{position:relative;display:inline-block}
 .msg .meta .mact .morebtn{background:#ededed;border-radius:4px;padding:3px 10px;font-size:13px;color:#555;letter-spacing:2px;line-height:1.2}
 .msg .meta .morepop{position:absolute;right:0;bottom:calc(100% + 8px);background:#4c4c4c;border-radius:6px;padding:4px 0;white-space:nowrap;z-index:10;box-shadow:0 2px 12px rgba(0,0,0,.2)}
@@ -263,7 +275,7 @@ a{color:#576b95;text-decoration:none}
 <div class="sun"></div><div class="hill h1"></div><div class="hill h2"></div>
 </div>
 <div class="cav"><span>管</span></div>
-<div class="cname">admin</div>
+<div class="cname" id="cname">admin</div>
 </div>
 <div class="feed">
 <div id="postBox" class="post" style="display:none">
@@ -276,6 +288,7 @@ a{color:#576b95;text-decoration:none}
 <div id="settingsBox" style="display:none">
 <div class="setrow">头像 <input type="file" id="avatarFile" accept="image/*"><button id="saveAvatar">保存</button><button id="delAvatar">恢复默认</button></div>
 <div class="setrow">封面 <input type="file" id="coverFile" accept="image/*"><button id="saveCover">保存</button><button id="delCover">恢复默认</button></div>
+<div class="setrow">昵称 <input type="text" id="nickInput" maxlength="20" placeholder="admin"><button id="saveNick">保存</button><button id="delNick">恢复默认</button></div>
 </div>
 <div id="list"></div>
 <div class="foot"><span id="toSettings" style="display:none">头像设置</span><span id="logoutBtn">退出</span></div>
@@ -285,6 +298,8 @@ a{color:#576b95;text-decoration:none}
 <div id="viewer" class="viewer" style="display:none"><img id="viewerImg"></div>
 <script>
 var ROLE = null;
+var ADMIN_NICK = "admin";
+function paintNick(){ var c=el("cname"); if(c) c.textContent=ADMIN_NICK; }
 var HAS_AV = false, HAS_COVER = false;
 function el(id){ return document.getElementById(id); }
 function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
@@ -347,7 +362,7 @@ preload("/api/cover", function(ok){ HAS_COVER=ok; paintCover(); });
 function show(id){ var ids=["loginBox","adminLoginBox","board"]; for(var i=0;i<ids.length;i++) el(ids[i]).style.display = ids[i]===id ? "block" : "none"; }
 async function api(path, opts){ var r=await fetch(path, opts||{}); var d={}; try{ d=await r.json(); }catch(e){} return {status:r.status, data:d}; }
 async function checkLogin(){ var r=await api("/api/me"); if(r.data && r.data.role){ showBoard(r.data.role); } else { show("loginBox"); } }
-function showBoard(role){ ROLE=role; show("board"); el("postBox").style.display = role==="admin" ? "block" : "none"; el("toSettings").style.display = role==="admin" ? "inline" : "none"; loadMsgs(); }
+async function showBoard(role){ ROLE=role; show("board"); el("postBox").style.display = role==="admin" ? "block" : "none"; el("toSettings").style.display = role==="admin" ? "inline" : "none"; var nr=await api("/api/settings/nick"); if(nr.data && nr.data.nick) ADMIN_NICK=nr.data.nick; paintNick(); loadMsgs(); }
 async function loadMsgs(){ var r=await api("/api/messages"); if(r.status===401){ show("loginBox"); return; } renderList(r.data.messages||[]); }
 function renderList(msgs){
   var h="";
@@ -366,14 +381,15 @@ function renderList(msgs){
     var fl="";
     files.forEach(function(a){ fl+='<a class="file" href="/api/att/'+a.id+'" target="_blank">附件: '+esc(a.name)+' ('+fmtSize(a.size)+')</a>'; });
     var del = ROLE==="admin" ? '<button class="del" data-id="'+m.id+'">删除</button>' : "";
+    var edit = ROLE==="admin" ? '<button class="edit" data-id="'+m.id+'">编辑</button>' : "";
     var reps="";
     (m.replies||[]).forEach(function(rp){
       var rdel = ROLE==="admin" ? ' <button class="rdel" data-mid="'+m.id+'" data-rid="'+rp.id+'">删除</button>' : "";
       reps+='<div class="reply"><span class="rnick">'+esc(rp.nick)+'</span>：'+esc(rp.text)+' <span class="rtime">'+fmtTime(rp.time)+'</span>'+rdel+'</div>';
     });
     var repbox = reps ? '<div class="replies">'+reps+'</div>' : "";
-    var nick = localStorage.getItem("board_nick") || (ROLE==="admin" ? "admin" : "");
-    h+='<div class="msg"><div class="av"><span>管</span></div><div class="bd"><div class="nick">admin</div><div class="text">'+esc(m.text)+'</div>'+pics+fl+'<div class="meta"><span>'+fmtTime(m.time)+'</span><span class="mact"><span class="morewrap"><button class="morebtn" data-id="'+m.id+'">••</button><span class="morepop" data-mid="'+m.id+'" style="display:none"><button class="commentbtn" data-id="'+m.id+'">评论</button></span></span>'+del+'</span></div>'+repbox+'<div class="replybox" data-mid="'+m.id+'" style="display:none"><input class="rnick-in" placeholder="昵称" maxlength="20" value="'+esc(nick)+'"><input class="rtext-in" placeholder="写个回复…" maxlength="200"><button class="emobtn" type="button">😀</button><button class="rsend" data-id="'+m.id+'">发送</button></div></div></div>';
+    var nick = localStorage.getItem("board_nick") || (ROLE==="admin" ? ADMIN_NICK : "");
+    h+='<div class="msg"><div class="av"><span>管</span></div><div class="bd"><div class="nick">'+esc(ADMIN_NICK)+'</div><div class="text">'+esc(m.text)+'</div>'+pics+fl+'<div class="meta"><span>'+fmtTime(m.time)+'</span><span class="mact"><span class="morewrap"><button class="morebtn" data-id="'+m.id+'">••</button><span class="morepop" data-mid="'+m.id+'" style="display:none"><button class="commentbtn" data-id="'+m.id+'">评论</button></span></span>'+edit+del+'</span></div>'+repbox+'<div class="replybox" data-mid="'+m.id+'" style="display:none"><input class="rnick-in" placeholder="昵称" maxlength="20" value="'+esc(nick)+'"><input class="rtext-in" placeholder="写个回复…" maxlength="200"><button class="emobtn" type="button">😀</button><button class="rsend" data-id="'+m.id+'">发送</button></div></div></div>';
   }
   el("list").innerHTML=h;
   paintAvatars();
@@ -413,6 +429,28 @@ el("postBtn").onclick=async function(){
 };
 el("list").addEventListener("click", async function(e){
   var t=e.target;
+  if(t.classList && t.classList.contains("edit")){
+    var mid=t.getAttribute("data-id");
+    var msgEl=t.closest(".msg");
+    var textEl=msgEl.querySelector(".text");
+    if(!textEl || msgEl.querySelector(".editbox")) return;
+    var ta=document.createElement("textarea");
+    ta.className="editbox"; ta.value=textEl.textContent; ta.maxLength=500;
+    textEl.style.display="none";
+    textEl.parentNode.insertBefore(ta, textEl.nextSibling);
+    var btns=document.createElement("div"); btns.className="editbtns";
+    btns.innerHTML='<button class="esave">保存</button><button class="ecancel">取消</button>';
+    ta.parentNode.insertBefore(btns, ta.nextSibling);
+    ta.focus();
+    btns.querySelector(".ecancel").onclick=function(){ loadMsgs(); };
+    btns.querySelector(".esave").onclick=async function(){
+      var nt=ta.value.trim();
+      if(!nt){ alert("留言不能为空"); return; }
+      var r=await api("/api/messages/"+mid,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:nt})});
+      if(r.status===200) loadMsgs(); else alert((r.data&&r.data.error)||"保存失败");
+    };
+    return;
+  }
   if(t.classList && t.classList.contains("del")){
     if(!confirm("删掉这条留言?")) return;
     var r=await api("/api/messages/"+t.getAttribute("data-id"),{method:"DELETE"});
@@ -479,7 +517,7 @@ el("list").addEventListener("keydown", function(e){
   }
 });
 el("viewer").onclick=function(){ el("viewer").style.display="none"; el("viewerImg").src=""; };
-el("toSettings").onclick=function(){ var b=el("settingsBox"); b.style.display = b.style.display==="none" ? "block" : "none"; };
+el("toSettings").onclick=function(){ var b=el("settingsBox"); if(b.style.display==="none") el("nickInput").value=ADMIN_NICK; b.style.display = b.style.display==="none" ? "block" : "none"; };
 async function saveImage(kind){
   var inp = kind==="avatar" ? el("avatarFile") : el("coverFile");
   if(!inp.files.length){ alert("先选一张图"); return; }
@@ -492,6 +530,18 @@ el("saveAvatar").onclick=function(){ saveImage("avatar"); };
 el("saveCover").onclick=function(){ saveImage("cover"); };
 el("delAvatar").onclick=async function(){ var r=await api("/api/settings/avatar",{method:"DELETE"}); if(r.status===200) location.reload(); else alert("恢复失败"); };
 el("delCover").onclick=async function(){ var r=await api("/api/settings/cover",{method:"DELETE"}); if(r.status===200) location.reload(); else alert("恢复失败"); };
+el("saveNick").onclick=async function(){
+  var v=el("nickInput").value.trim();
+  if(!v){ alert("昵称不能为空"); return; }
+  var r=await api("/api/settings/nick",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({nick:v})});
+  if(r.status===200){ ADMIN_NICK=v; paintNick(); loadMsgs(); alert("已保存"); }
+  else alert((r.data&&r.data.error)||"保存失败");
+};
+el("delNick").onclick=async function(){
+  var r=await api("/api/settings/nick",{method:"DELETE"});
+  if(r.status===200){ ADMIN_NICK="admin"; el("nickInput").value="admin"; paintNick(); loadMsgs(); }
+  else alert("恢复失败");
+};
 checkLogin();
 </script>
 </body>
@@ -578,6 +628,26 @@ export default {
       return json({ ok: true });
     }
 
+    // ---------- 管理员昵称:公开取,只有管理员能改 ----------
+    if (path === "/api/settings/nick" && req.method === "GET") {
+      return json({ ok: true, nick: await loadNick(env) });
+    }
+    if (path === "/api/settings/nick" && req.method === "POST") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能改昵称" }, 403);
+      const body = await req.json().catch(() => ({}));
+      const nick = typeof body.nick === "string" ? body.nick.trim() : "";
+      if (!nick || nick.length > 20) return json({ ok: false, error: "昵称 1-20 字" }, 400);
+      await env.BOARD_KV.put("admin_nick", nick);
+      return json({ ok: true, nick });
+    }
+    if (path === "/api/settings/nick" && req.method === "DELETE") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能改昵称" }, 403);
+      await env.BOARD_KV.delete("admin_nick");
+      return json({ ok: true, nick: DEFAULT_NICK });
+    }
+
     if (path === "/api/messages" && req.method === "GET") {
       const s = await getSession(env, req);
       if (!s) return json({ ok: false, error: "先登录" }, 401);
@@ -657,7 +727,7 @@ export default {
       const text = typeof body.text === "string" ? body.text.trim() : "";
       if (!text) return json({ ok: false, error: "回复不能为空" }, 400);
       let nick = typeof body.nick === "string" ? body.nick.trim() : "";
-      if (!nick) nick = s.role === "admin" ? "admin" : "访客";
+      if (!nick) nick = s.role === "admin" ? await loadNick(env) : "访客";
       const msgs = await loadMessages(env);
       const msg = msgs.find((m) => m.id === mid);
       if (!msg) return json({ ok: false, error: "没找到这条留言" }, 404);
@@ -687,6 +757,22 @@ export default {
       msg.replies = next;
       await saveMessages(env, msgs);
       return json({ ok: true });
+    }
+
+    // ---------- 编辑留言:只有管理员能改自己的留言(只改文字,附件不动) ----------
+    if (path.startsWith("/api/messages/") && req.method === "PUT") {
+      const s = await getSession(env, req);
+      if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能编辑留言" }, 403);
+      const id = decodeURIComponent(path.slice("/api/messages/".length));
+      const body = await req.json().catch(() => ({}));
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      if (!text || text.length > MAX_LEN) return json({ ok: false, error: "留言 1-" + MAX_LEN + " 字" }, 400);
+      const msgs = await loadMessages(env);
+      const msg = msgs.find((m) => m.id === id);
+      if (!msg) return json({ ok: false, error: "没找到这条留言" }, 404);
+      msg.text = text;
+      await saveMessages(env, msgs);
+      return json({ ok: true, message: msg });
     }
 
     if (path.startsWith("/api/messages/") && req.method === "DELETE") {
