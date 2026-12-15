@@ -195,7 +195,7 @@ a{color:#576b95;text-decoration:none}
 .tools{display:flex;gap:8px;margin:8px 0}
 .tools .attach{flex:1;margin:0}
 .emobtn{flex:none;width:44px;border:1.5px dashed #d0d0d8;border-radius:8px;background:#fff;font-size:20px;cursor:pointer}
-.replybox .emobtn{width:38px;border:0;background:#f7f7f7;font-size:18px}
+#commentBar .emobtn{width:38px;border:0;background:transparent;font-size:22px;padding:0}
 #emojiPanel{position:fixed;z-index:60;background:#fff;border:1px solid #e0e0e0;border-radius:12px;box-shadow:0 4px 24px rgba(0,0,0,.18);padding:10px;width:288px;display:grid;grid-template-columns:repeat(8,1fr);gap:2px}
 #emojiPanel .emo{font-size:24px;text-align:center;padding:6px 0;cursor:pointer;border-radius:8px}
 #emojiPanel .emo:hover{background:#f0f0f0}
@@ -226,16 +226,19 @@ a{color:#576b95;text-decoration:none}
 .msg .meta .mact .morebtn{background:#ededed;border-radius:4px;padding:3px 10px;font-size:13px;color:#555;letter-spacing:2px;line-height:1.2}
 .msg .meta .morepop{position:absolute;right:0;bottom:calc(100% + 8px);background:#4c4c4c;border-radius:6px;padding:4px 0;white-space:nowrap;z-index:10;box-shadow:0 2px 12px rgba(0,0,0,.2)}
 .msg .meta .morepop button{background:none;border:0;color:#fff;font-size:14px;padding:8px 18px;cursor:pointer}
-.replies{background:#f7f7f7;border-radius:8px;padding:6px 10px;margin-top:10px}
+.replies{position:relative;background:#f7f7f7;border-radius:4px;padding:6px 10px;margin-top:14px}
+.replies:before{content:"";position:absolute;top:-6px;left:14px;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:6px solid #f7f7f7}
 .reply{font-size:14px;line-height:1.6;padding:3px 0;word-break:break-word}
 .reply .rnick{color:#576b95;font-weight:700}
-.reply .rtime{color:#9a9aa5;font-size:12px}
 .reply .rdel{background:none;border:0;color:#576b95;font-size:12px;cursor:pointer;padding:0;margin-left:4px}
-.replybox{display:flex;gap:8px;margin-top:10px}
-.replybox input{border:0;background:#f7f7f7;border-radius:8px;padding:9px 10px;font-size:14px;outline:none;font-family:inherit}
-.replybox .rnick-in{width:88px;flex:none}
-.replybox .rtext-in{flex:1;min-width:0}
-.replybox .rsend{flex:none;width:56px;border:0;border-radius:8px;background:#07c160;color:#fff;font-size:14px;font-weight:700;cursor:pointer}
+#commentBar{position:fixed;left:0;right:0;bottom:0;z-index:40;background:#f7f7f7;border-top:1px solid #e5e5e5;padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+#commentBar .cinner{max-width:600px;margin:0 auto;display:flex;gap:8px;align-items:center}
+#commentBar input{border:0;background:#fff;border-radius:6px;padding:10px;font-size:15px;outline:none;font-family:inherit}
+#commentBar .cnick-in{width:72px;flex:none}
+#commentBar .ctext-in{flex:1;min-width:0}
+#commentBar .csend{flex:none;width:60px;border:0;border-radius:6px;background:#e9e9e9;color:#b2b2b2;font-size:15px;padding:10px 0;cursor:pointer}
+#commentBar .csend.on{background:#07c160;color:#fff}
+body.comment-open .feed{padding-bottom:96px}
 .login{padding:56px 24px 0;text-align:center}
 .login .av{width:90px;height:90px;border-radius:16px;margin:0 auto;background:#e63946;color:#fff;display:flex;align-items:center;justify-content:center;font-size:42px;font-weight:700}
 .login .nm{font-size:17px;font-weight:700;margin:14px 0 32px}
@@ -295,6 +298,7 @@ a{color:#576b95;text-decoration:none}
 </div>
 </div>
 </div>
+<div id="commentBar" style="display:none"><div class="cinner"><input class="cnick-in" id="commentNick" placeholder="昵称" maxlength="20"><input class="ctext-in" id="commentText" placeholder="发表评论：" maxlength="200"><button class="emobtn" id="commentEmoBtn" type="button">😀</button><button class="csend" id="commentSend">发送</button></div></div>
 <div id="viewer" class="viewer" style="display:none"><img id="viewerImg"></div>
 <script>
 var ROLE = null;
@@ -320,6 +324,7 @@ function buildEmojiPanel(){
     if(t.classList && t.classList.contains("emo") && emoTarget){
       var inp=emoTarget, s=inp.selectionStart, e2=inp.selectionEnd, v=inp.value;
       inp.value=v.slice(0,s)+t.textContent+v.slice(e2);
+      inp.dispatchEvent(new Event("input",{bubbles:true}));
       var pos=s+t.textContent.length;
       inp.focus();
       try{ inp.setSelectionRange(pos,pos); }catch(err){}
@@ -345,8 +350,7 @@ function toggleEmojiPanel(targetInput, anchorBtn){
 document.addEventListener("click", function(e){
   var b=e.target && e.target.closest ? e.target.closest(".emobtn") : null;
   if(b){
-    var box=b.closest(".replybox");
-    var target=box ? box.querySelector(".rtext-in") : el("msgText");
+    var target=b.id==="commentEmoBtn" ? el("commentText") : el("msgText");
     if(target) toggleEmojiPanel(target, b);
     return;
   }
@@ -359,7 +363,7 @@ function paintCover(){ if(!HAS_COVER) return; var c=document.querySelector(".cov
 function preload(url, cb){ var im=new Image(); im.onload=function(){ cb(true); }; im.onerror=function(){ cb(false); }; im.src=url; }
 preload("/api/avatar", function(ok){ HAS_AV=ok; paintAvatars(); });
 preload("/api/cover", function(ok){ HAS_COVER=ok; paintCover(); });
-function show(id){ var ids=["loginBox","adminLoginBox","board"]; for(var i=0;i<ids.length;i++) el(ids[i]).style.display = ids[i]===id ? "block" : "none"; }
+function show(id){ var ids=["loginBox","adminLoginBox","board"]; for(var i=0;i<ids.length;i++) el(ids[i]).style.display = ids[i]===id ? "block" : "none"; if(id!=="board" && typeof closeComment==="function") closeComment(); }
 async function api(path, opts){ var r=await fetch(path, opts||{}); var d={}; try{ d=await r.json(); }catch(e){} return {status:r.status, data:d}; }
 async function checkLogin(){ var r=await api("/api/me"); if(r.data && r.data.role){ showBoard(r.data.role); } else { show("loginBox"); } }
 async function showBoard(role){ ROLE=role; show("board"); el("postBox").style.display = role==="admin" ? "block" : "none"; el("toSettings").style.display = role==="admin" ? "inline" : "none"; var nr=await api("/api/settings/nick"); if(nr.data && nr.data.nick) ADMIN_NICK=nr.data.nick; paintNick(); loadMsgs(); }
@@ -385,15 +389,41 @@ function renderList(msgs){
     var reps="";
     (m.replies||[]).forEach(function(rp){
       var rdel = ROLE==="admin" ? ' <button class="rdel" data-mid="'+m.id+'" data-rid="'+rp.id+'">删除</button>' : "";
-      reps+='<div class="reply"><span class="rnick">'+esc(rp.nick)+'</span>：'+esc(rp.text)+' <span class="rtime">'+fmtTime(rp.time)+'</span>'+rdel+'</div>';
+      reps+='<div class="reply"><span class="rnick">'+esc(rp.nick)+'</span>：'+esc(rp.text)+rdel+'</div>';
     });
     var repbox = reps ? '<div class="replies">'+reps+'</div>' : "";
-    var nick = localStorage.getItem("board_nick") || (ROLE==="admin" ? ADMIN_NICK : "");
-    h+='<div class="msg"><div class="av"><span>管</span></div><div class="bd"><div class="nick">'+esc(ADMIN_NICK)+'</div><div class="text">'+esc(m.text)+'</div>'+pics+fl+'<div class="meta"><span>'+fmtTime(m.time)+'</span><span class="mact"><span class="morewrap"><button class="morebtn" data-id="'+m.id+'">••</button><span class="morepop" data-mid="'+m.id+'" style="display:none"><button class="commentbtn" data-id="'+m.id+'">评论</button></span></span>'+edit+del+'</span></div>'+repbox+'<div class="replybox" data-mid="'+m.id+'" style="display:none"><input class="rnick-in" placeholder="昵称" maxlength="20" value="'+esc(nick)+'"><input class="rtext-in" placeholder="写个回复…" maxlength="200"><button class="emobtn" type="button">😀</button><button class="rsend" data-id="'+m.id+'">发送</button></div></div></div>';
+    h+='<div class="msg"><div class="av"><span>管</span></div><div class="bd"><div class="nick">'+esc(ADMIN_NICK)+'</div><div class="text">'+esc(m.text)+'</div>'+pics+fl+'<div class="meta"><span>'+fmtTime(m.time)+'</span><span class="mact"><span class="morewrap"><button class="morebtn" data-id="'+m.id+'">••</button><span class="morepop" data-mid="'+m.id+'" style="display:none"><button class="commentbtn" data-id="'+m.id+'">评论</button></span></span>'+edit+del+'</span></div>'+repbox+'</div></div>';
   }
   el("list").innerHTML=h;
   paintAvatars();
 }
+var commentMid=null;
+function updateCommentSend(){ el("commentSend").classList.toggle("on", !!el("commentText").value.trim()); }
+function openComment(mid){
+  commentMid=mid;
+  el("commentNick").value=localStorage.getItem("board_nick") || (ROLE==="admin" ? ADMIN_NICK : "");
+  el("commentBar").style.display="block";
+  document.body.classList.add("comment-open");
+  updateCommentSend();
+  el("commentText").focus();
+}
+function closeComment(){
+  commentMid=null;
+  el("commentBar").style.display="none";
+  document.body.classList.remove("comment-open");
+  if(emoPanel){ emoPanel.style.display="none"; emoTarget=null; }
+}
+el("commentText").addEventListener("input", updateCommentSend);
+el("commentText").addEventListener("keydown", function(e){ if(e.key==="Enter") el("commentSend").click(); });
+el("commentSend").onclick=async function(){
+  if(!commentMid) return;
+  var nick=el("commentNick").value.trim();
+  var text=el("commentText").value.trim();
+  if(!text) return;
+  var r=await api("/api/messages/"+commentMid+"/replies",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({nick:nick,text:text})});
+  if(r.status===200){ if(nick) localStorage.setItem("board_nick", nick); el("commentText").value=""; closeComment(); loadMsgs(); }
+  else alert((r.data&&r.data.error)||"回复失败");
+};
 el("viewLoginBtn").onclick=async function(){
   var r=await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:el("viewPw").value})});
   if(r.status===200){ el("viewErr").textContent=""; el("viewPw").value=""; showBoard("view"); }
@@ -468,28 +498,9 @@ el("list").addEventListener("click", async function(e){
     return;
   }
   if(t.classList && t.classList.contains("commentbtn")){
-    var mid3=t.getAttribute("data-id");
     var pops2=document.querySelectorAll(".morepop");
     for(var j=0;j<pops2.length;j++) pops2[j].style.display="none";
-    var box3=document.querySelector('.replybox[data-mid="'+mid3+'"]');
-    var boxes3=document.querySelectorAll(".replybox");
-    for(var k=0;k<boxes3.length;k++){ if(boxes3[k]!==box3) boxes3[k].style.display="none"; }
-    box3.style.display="flex";
-    var inp3=box3.querySelector(".rtext-in");
-    if(inp3) inp3.focus();
-    return;
-  }
-  if(t.classList && t.classList.contains("rsend")){
-    var mid2=t.getAttribute("data-id");
-    var box=document.querySelector('.replybox[data-mid="'+mid2+'"]');
-    var nickIn=box.querySelector(".rnick-in");
-    var textIn=box.querySelector(".rtext-in");
-    var nick=nickIn.value.trim();
-    var text=textIn.value.trim();
-    if(!text){ alert("写点回复内容"); return; }
-    var r=await api("/api/messages/"+mid2+"/replies",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({nick:nick,text:text})});
-    if(r.status===200){ if(nick) localStorage.setItem("board_nick", nick); loadMsgs(); }
-    else alert((r.data&&r.data.error)||"回复失败");
+    openComment(t.getAttribute("data-id"));
     return;
   }
   if(t.classList && t.classList.contains("rdel")){
@@ -508,13 +519,7 @@ document.addEventListener("click", function(e){
   if(t.classList && (t.classList.contains("morebtn") || t.classList.contains("commentbtn"))) return;
   var pops=document.querySelectorAll(".morepop");
   for(var i=0;i<pops.length;i++) pops[i].style.display="none";
-});
-el("list").addEventListener("keydown", function(e){
-  if(e.key==="Enter" && e.target.classList && e.target.classList.contains("rtext-in")){
-    var box=e.target.closest(".replybox");
-    var btn=box.querySelector(".rsend");
-    if(btn) btn.click();
-  }
+  if(commentMid && !el("commentBar").contains(t) && !(emoPanel && emoPanel.contains(t))) closeComment();
 });
 el("viewer").onclick=function(){ el("viewer").style.display="none"; el("viewerImg").src=""; };
 el("toSettings").onclick=function(){ var b=el("settingsBox"); if(b.style.display==="none") el("nickInput").value=ADMIN_NICK; b.style.display = b.style.display==="none" ? "block" : "none"; };
