@@ -46,6 +46,8 @@ ok(r.status === 200 && html.includes("<title>bestmiao</title>"), "首页标题 b
 ok(html.includes("管") && html.includes("发表评论：") && html.includes("••"), "旧样式:管头像/发表评论/••");
 ok(html.includes("linear-gradient(180deg,#8ec5fc"), "旧样式:蓝绿渐变封面");
 ok(html.includes(".replies:before"), "旧样式:灰色评论气泡小三角");
+ok(html.includes('id="toAdmin1"') && html.includes('id="toAdmin2"') && html.includes('el("toAdmin2").onclick'), "管理员登录入口:密码页+留言板内都有");
+ok((r.headers.get("cache-control") || "").includes("no-store"), "首页不缓存,刷新拿新版");
 // 页面内嵌脚本可解析
 const script = html.match(/<script>([\s\S]*)<\/script>/)[1];
 try { new Function(script); ok(true, "页面脚本可解析"); } catch (e) { ok(false, "页面脚本可解析: " + e.message); }

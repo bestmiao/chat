@@ -369,7 +369,7 @@ body.comment-open .feed{padding-bottom:96px}
 <div class="setrow">昵称 <input type="text" id="nickInput" maxlength="20" placeholder="admin"><button id="saveNick">保存</button><button id="delNick">恢复默认</button></div>
 </div>
 <div id="list"></div>
-<div class="foot"><span id="toSettings" style="display:none">头像设置</span><span id="logoutBtn">退出</span></div>
+<div class="foot"><span id="toAdmin2" style="display:none">管理员登录</span><span id="toSettings" style="display:none">头像设置</span><span id="logoutBtn">退出</span></div>
 </div>
 </div>
 </div>
@@ -441,7 +441,7 @@ preload("/api/cover", function(ok){ HAS_COVER=ok; paintCover(); });
 function show(id){ var ids=["loginBox","adminLoginBox","board"]; for(var i=0;i<ids.length;i++) el(ids[i]).style.display = ids[i]===id ? "block" : "none"; if(id!=="board" && typeof closeComment==="function") closeComment(); }
 async function api(path, opts){ var r=await fetch(path, opts||{}); var d={}; try{ d=await r.json(); }catch(e){} return {status:r.status, data:d}; }
 async function checkLogin(){ var r=await api("/api/me"); if(r.data && r.data.role){ showBoard(r.data.role); } else { show("loginBox"); } }
-async function showBoard(role){ ROLE=role; show("board"); el("postBox").style.display = role==="admin" ? "block" : "none"; el("toSettings").style.display = role==="admin" ? "inline" : "none"; var nr=await api("/api/settings/nick"); if(nr.data && nr.data.nick) ADMIN_NICK=nr.data.nick; paintNick(); loadMsgs(); }
+async function showBoard(role){ ROLE=role; show("board"); el("postBox").style.display = role==="admin" ? "block" : "none"; el("toSettings").style.display = role==="admin" ? "inline" : "none"; el("toAdmin2").style.display = role==="admin" ? "none" : "inline"; var nr=await api("/api/settings/nick"); if(nr.data && nr.data.nick) ADMIN_NICK=nr.data.nick; paintNick(); loadMsgs(); }
 async function loadMsgs(){ var r=await api("/api/messages"); if(r.status===401){ show("loginBox"); return; } renderList(r.data.messages||[]); }
 function renderList(msgs){
   var h="";
@@ -506,7 +506,8 @@ el("viewLoginBtn").onclick=async function(){
 };
 el("viewPw").addEventListener("keydown", function(e){ if(e.key==="Enter") el("viewLoginBtn").click(); });
 el("toAdmin1").onclick=function(){ show("adminLoginBox"); };
-el("backLink").onclick=function(){ show("loginBox"); };
+el("toAdmin2").onclick=function(){ show("adminLoginBox"); };
+el("backLink").onclick=function(){ if(ROLE) showBoard(ROLE); else show("loginBox"); };
 el("adminLoginBtn").onclick=async function(){
   var r=await api("/api/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:el("adminUser").value,password:el("adminPw").value})});
   if(r.status===200){ el("adminErr").textContent=""; el("adminPw").value=""; showBoard("admin"); }
@@ -633,7 +634,7 @@ export default {
     const path = url.pathname;
 
     if (path === "/" || path === "/index.html") {
-      return new Response(HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+      return new Response(HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store, no-cache, must-revalidate" } });
     }
 
     if (!env.STORE) {
