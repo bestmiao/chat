@@ -1,24 +1,99 @@
-// 留言板 Worker (Cloudflare Workers + KV, 单文件, 无需构建)
-// 朋友圈样式:白底、封面、左头像右内容、蓝昵称、照片墙、灰色时间
+// 留言板 Worker (Cloudflare Workers + Durable Object)
+// 旧样式原样保留:浅色朋友圈、白底、蓝绿渐变封面、红「管」头像、灰色评论气泡
 // ============================================================
-// 环境变量(在 Cloudflare 后台 Worker → 设置 → 变量 里添加,不要写进代码):
+// 机密(Cloudflare Worker 设置里添加,不要写进代码):
 //   VIEW_PASSWORD   看留言的密码(普通用户只输这个,不用用户名)
 //   ADMIN_USER      管理员用户名
 //   ADMIN_PASSWORD  管理员密码
-// KV 绑定(在 Worker → 设置 → 绑定 里添加):
-//   BOARD_KV        KV 命名空间(存留言、登录会话、附件、头像、封面、管理员昵称;单个值最多 25MB)
-// 部署: Cloudflare 后台 → Workers & Pages → 创建 Worker → 把本文件内容粘贴进去 → 部署
+// 存储:Durable Object 绑定 STORE(留言、会话、附件、头像、封面、昵称;附件分块存)
+// 域名:chat.isme.dpdns.org(wrangler.jsonc 里 custom_domain 绑定)
 // ============================================================
 
 const SESSION_TTL = 365 * 24 * 3600; // 登录保持 1 年(秒),下次打开直接进,不用输密码
 const MAX_MESSAGES = 200;          // 最多保留 200 条,超出删最旧的
 const MAX_LEN = 500;               // 每条留言最多 500 字
-const MAX_FILE_SIZE = 25 * 1024 * 1024; // 单个附件最多 25MB(KV 单个值上限)
+const MAX_FILE_SIZE = 25 * 1024 * 1024; // 单个附件最多 25MB
 const MAX_ATTS = 3;                    // 每条留言最多 3 个附件
 const MAX_AVATAR_SIZE = 5 * 1024 * 1024;  // 头像最多 5MB
 const MAX_COVER_SIZE = 10 * 1024 * 1024;  // 封面最多 10MB
 const IMAGE_TYPES = ["image/jpeg", "image/jpg", "image/png", "image/gif", "image/webp", "image/avif", "image/heic", "image/heif"];
 const EXT_TO_TYPE = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".heic": "image/heic", ".heif": "image/heif" };
+
+
+// ---------- 存储:Durable Object 分块存(替代旧版 KV,Git 导入即可部署) ----------
+const CHUNK = 64 * 1024;
+export class Store {
+  constructor(state) { this.state = state; }
+  async fetch(req) {
+    const u = new URL(req.url);
+    const key = u.searchParams.get("key") || "";
+    if (!key) return new Response("bad key", { status: 400 });
+    const mk = "m:" + key;
+    if (u.pathname === "/kv/put" && req.method === "POST") {
+      const buf = new Uint8Array(await req.arrayBuffer());
+      const ttl = Number(req.headers.get("x-ttl") || 0);
+      const old = await this.state.storage.get(mk);
+      const n = Math.max(1, Math.ceil(buf.length / CHUNK));
+      const puts = {};
+      for (let i = 0; i < n; i++) puts["c:" + key + ":" + i] = buf.slice(i * CHUNK, (i + 1) * CHUNK);
+      puts[mk] = { n, size: buf.length, exp: ttl ? Date.now() + ttl * 1000 : 0 };
+      await this.state.storage.put(puts);
+      if (old && old.n > n) {
+        const dels = [];
+        for (let i = n; i < old.n; i++) dels.push("c:" + key + ":" + i);
+        await this.state.storage.delete(dels);
+      }
+      return Response.json({ ok: true });
+    }
+    if (u.pathname === "/kv/get") {
+      const meta = await this.state.storage.get(mk);
+      if (!meta) return new Response(null, { status: 404 });
+      if (meta.exp && meta.exp < Date.now()) {
+        await this.del(key, meta);
+        return new Response(null, { status: 404 });
+      }
+      const out = new Uint8Array(meta.size);
+      for (let i = 0; i < meta.n; i++) {
+        const c = await this.state.storage.get("c:" + key + ":" + i);
+        if (c) out.set(new Uint8Array(c), i * CHUNK);
+      }
+      return new Response(out);
+    }
+    if (u.pathname === "/kv/delete" && req.method === "POST") {
+      const meta = await this.state.storage.get(mk);
+      await this.del(key, meta);
+      return Response.json({ ok: true });
+    }
+    return new Response("nf", { status: 404 });
+  }
+  async del(key, meta) {
+    const dels = ["m:" + key];
+    if (meta) for (let i = 0; i < meta.n; i++) dels.push("c:" + key + ":" + i);
+    await this.state.storage.delete(dels);
+  }
+}
+
+// KV 形状的垫片:旧逻辑不用改,底层走 Durable Object
+function kv(env) {
+  const stub = env.STORE.get(env.STORE.idFromName("main"));
+  return {
+    async get(key, type) {
+      const r = await stub.fetch("https://do/kv/get?key=" + encodeURIComponent(key));
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error("存储读取失败");
+      return type === "arrayBuffer" ? await r.arrayBuffer() : await r.text();
+    },
+    async put(key, value, opts) {
+      const headers = {};
+      if (opts && opts.expirationTtl) headers["x-ttl"] = String(opts.expirationTtl);
+      const r = await stub.fetch("https://do/kv/put?key=" + encodeURIComponent(key), { method: "POST", headers, body: value });
+      if (!r.ok) throw new Error("存储写入失败");
+    },
+    async delete(key) {
+      await stub.fetch("https://do/kv/delete?key=" + encodeURIComponent(key), { method: "POST" });
+    },
+  };
+}
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -45,7 +120,7 @@ function newToken() {
 async function createSession(env, role) {
   const token = newToken();
   const exp = Date.now() + SESSION_TTL * 1000;
-  await env.BOARD_KV.put("sess:" + token, JSON.stringify({ role, exp }), { expirationTtl: SESSION_TTL });
+  await kv(env).put("sess:" + token, JSON.stringify({ role, exp }), { expirationTtl: SESSION_TTL });
   return token;
 }
 
@@ -53,7 +128,7 @@ async function getSession(env, req) {
   const token = getCookie(req, "board_session");
   if (!token) return null;
   try {
-    const raw = await env.BOARD_KV.get("sess:" + token);
+    const raw = await kv(env).get("sess:" + token);
     if (!raw) return null;
     const s = JSON.parse(raw);
     if (s.exp < Date.now()) return null;
@@ -72,7 +147,7 @@ function clearCookie() {
 }
 
 async function loadMessages(env) {
-  const raw = await env.BOARD_KV.get("messages");
+  const raw = await kv(env).get("messages");
   if (!raw) return [];
   try {
     const arr = JSON.parse(raw);
@@ -83,13 +158,13 @@ async function loadMessages(env) {
 }
 
 async function saveMessages(env, arr) {
-  await env.BOARD_KV.put("messages", JSON.stringify(arr));
+  await kv(env).put("messages", JSON.stringify(arr));
 }
 
-// 管理员昵称:存在 KV 里,默认 "admin";改的是显示的名字,登录用户名不变
+// 管理员昵称:存在服务端,默认 "admin";改的是显示的名字,登录用户名不变
 const DEFAULT_NICK = "admin";
 async function loadNick(env) {
-  const v = await env.BOARD_KV.get("admin_nick");
+  const v = await kv(env).get("admin_nick");
   return v || DEFAULT_NICK;
 }
 
@@ -98,20 +173,20 @@ async function storeAttachment(env, file) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const name = (file.name || "附件").replace(/[\/\\]/g, "_").slice(0, 100);
   const type = file.type || "application/octet-stream";
-  await env.BOARD_KV.put("att:" + id, await file.arrayBuffer());
-  await env.BOARD_KV.put("attmeta:" + id, JSON.stringify({ name, type, size: file.size }));
+  await kv(env).put("att:" + id, await file.arrayBuffer());
+  await kv(env).put("attmeta:" + id, JSON.stringify({ name, type, size: file.size }));
   return { id, name, type, size: file.size };
 }
 
 async function deleteAttachments(env, atts) {
   if (!atts) return;
   for (const a of atts) {
-    await env.BOARD_KV.delete("att:" + a.id);
-    await env.BOARD_KV.delete("attmeta:" + a.id);
+    await kv(env).delete("att:" + a.id);
+    await kv(env).delete("attmeta:" + a.id);
   }
 }
 
-// 头像 / 封面:只存图片,存在 KV 里
+// 头像 / 封面:只存图片,存在服务端
 async function saveImage(env, req, key, maxSize) {
   const fd = await req.formData().catch(() => null);
   const file = fd && fd.get("file");
@@ -126,14 +201,14 @@ async function saveImage(env, req, key, maxSize) {
   }
   if (type === "image/jpg") type = "image/jpeg";
   if (file.size > maxSize) return json({ ok: false, error: "图片太大,最多 " + (maxSize / 1024 / 1024) + "MB" }, 400);
-  await env.BOARD_KV.put(key, await file.arrayBuffer());
-  await env.BOARD_KV.put(key + "meta", JSON.stringify({ type: type }));
+  await kv(env).put(key, await file.arrayBuffer());
+  await kv(env).put(key + "meta", JSON.stringify({ type: type }));
   return json({ ok: true });
 }
 
 async function serveImage(env, key) {
-  const metaRaw = await env.BOARD_KV.get(key + "meta");
-  const buf = await env.BOARD_KV.get(key, "arrayBuffer");
+  const metaRaw = await kv(env).get(key + "meta");
+  const buf = await kv(env).get(key, "arrayBuffer");
   if (!metaRaw || !buf) return json({ ok: false, error: "not found" }, 404);
   const meta = JSON.parse(metaRaw);
   return new Response(buf, {
@@ -152,7 +227,7 @@ function clientIp(req) {
 // 登录限流: 同一 IP 5 分钟内错 5 次就拦 5 分钟
 async function rateLimited(env, ip) {
   const key = "rl:" + ip;
-  const raw = await env.BOARD_KV.get(key);
+  const raw = await kv(env).get(key);
   const now = Date.now();
   let rec = raw ? JSON.parse(raw) : { count: 0, start: now };
   if (now - rec.start > 5 * 60 * 1000) rec = { count: 0, start: now };
@@ -161,12 +236,12 @@ async function rateLimited(env, ip) {
 
 async function noteFail(env, ip) {
   const key = "rl:" + ip;
-  const raw = await env.BOARD_KV.get(key);
+  const raw = await kv(env).get(key);
   const now = Date.now();
   let rec = raw ? JSON.parse(raw) : { count: 0, start: now };
   if (now - rec.start > 5 * 60 * 1000) rec = { count: 0, start: now };
   rec.count++;
-  await env.BOARD_KV.put(key, JSON.stringify(rec), { expirationTtl: 300 });
+  await kv(env).put(key, JSON.stringify(rec), { expirationTtl: 300 });
 }
 
 const HTML = `<!DOCTYPE html>
@@ -561,9 +636,8 @@ export default {
       return new Response(HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
 
-    // 以下接口都需要 KV;没绑 KV 时直接报错,免得静默失败
-    if (!env.BOARD_KV) {
-      return json({ ok: false, error: "KV 未绑定(BOARD_KV)" }, 500);
+    if (!env.STORE) {
+      return json({ ok: false, error: "存储未绑定(STORE)" }, 500);
     }
 
     if (path === "/api/me") {
@@ -601,7 +675,7 @@ export default {
 
     if (path === "/api/logout" && req.method === "POST") {
       const token = getCookie(req, "board_session");
-      if (token) await env.BOARD_KV.delete("sess:" + token);
+      if (token) await kv(env).delete("sess:" + token);
       return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
     }
 
@@ -621,15 +695,15 @@ export default {
     if (path === "/api/settings/avatar" && req.method === "DELETE") {
       const s = await getSession(env, req);
       if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能换头像" }, 403);
-      await env.BOARD_KV.delete("avatar");
-      await env.BOARD_KV.delete("avatarmeta");
+      await kv(env).delete("avatar");
+      await kv(env).delete("avatarmeta");
       return json({ ok: true });
     }
     if (path === "/api/settings/cover" && req.method === "DELETE") {
       const s = await getSession(env, req);
       if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能换封面" }, 403);
-      await env.BOARD_KV.delete("cover");
-      await env.BOARD_KV.delete("covermeta");
+      await kv(env).delete("cover");
+      await kv(env).delete("covermeta");
       return json({ ok: true });
     }
 
@@ -643,13 +717,13 @@ export default {
       const body = await req.json().catch(() => ({}));
       const nick = typeof body.nick === "string" ? body.nick.trim() : "";
       if (!nick || nick.length > 20) return json({ ok: false, error: "昵称 1-20 字" }, 400);
-      await env.BOARD_KV.put("admin_nick", nick);
+      await kv(env).put("admin_nick", nick);
       return json({ ok: true, nick });
     }
     if (path === "/api/settings/nick" && req.method === "DELETE") {
       const s = await getSession(env, req);
       if (!s || s.role !== "admin") return json({ ok: false, error: "只有管理员能改昵称" }, 403);
-      await env.BOARD_KV.delete("admin_nick");
+      await kv(env).delete("admin_nick");
       return json({ ok: true, nick: DEFAULT_NICK });
     }
 
@@ -665,8 +739,8 @@ export default {
       if (!s) return json({ ok: false, error: "先登录" }, 401);
       const id = decodeURIComponent(path.slice("/api/att/".length));
       if (!/^[0-9a-z]+$/.test(id)) return json({ ok: false, error: "not found" }, 404);
-      const metaRaw = await env.BOARD_KV.get("attmeta:" + id);
-      const buf = await env.BOARD_KV.get("att:" + id, "arrayBuffer");
+      const metaRaw = await kv(env).get("attmeta:" + id);
+      const buf = await kv(env).get("att:" + id, "arrayBuffer");
       if (!metaRaw || !buf) return json({ ok: false, error: "not found" }, 404);
       const meta = JSON.parse(metaRaw);
       const inline = /^(image\/(jpeg|png|gif|webp|avif)|application\/pdf)$/.test(meta.type);
