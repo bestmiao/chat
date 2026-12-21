@@ -44,7 +44,7 @@ let r = await call("/");
 let html = await r.text();
 ok(r.status === 200 && html.includes("<title>bestmiao</title>"), "首页标题 bestmiao");
 ok(html.includes("管") && html.includes("发表评论：") && html.includes("••"), "朋友圈版式:管头像/发表评论/••");
-ok(html.includes("留言板") && html.includes("朋友圈 · 深蓝黑统一风格") && html.includes('<div class="logo">MX</div>'), "统一风格:MX图标框+留言板标题");
+ok(html.includes("留言板") && !html.includes("朋友圈 · 深蓝黑统一风格") && html.includes('<div class="logo">MX</div>'), "统一风格:MX图标框+留言板标题,无副标题");
 ok(html.includes("<h3>输入密码</h3>") && html.includes('placeholder="访问密码"') && html.includes('id="viewLoginBtn">进入</button>'), "统一登录:输入密码/访问密码/进入(同SSH)");
 ok(html.includes("radial-gradient(900px 500px at 85% -10%,#14507e") && html.includes("linear-gradient(160deg,#081426,#0a1c30)"), "统一风格:深蓝黑渐变背景+右上光晕");
 ok(html.includes("linear-gradient(90deg,#0e7490,#1d6fb8)"), "统一风格:蓝渐变按钮");

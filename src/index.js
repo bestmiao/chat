@@ -346,7 +346,7 @@ body.comment-open .feed{padding-bottom:96px}
 <body>
 <div class="wrap">
 <div id="loginBox" class="login" style="display:none">
-<header class="head"><div class="logo">MX</div><div><h1>留言板</h1><div class="sub">朋友圈 · 深蓝黑统一风格</div></div></header>
+<header class="head"><div class="logo">MX</div><div><h1>留言板</h1></div></header>
 <section class="card">
 <h3>输入密码</h3>
 <input type="password" id="viewPw" placeholder="访问密码" autocomplete="current-password">
@@ -356,7 +356,7 @@ body.comment-open .feed{padding-bottom:96px}
 <div class="foot"><span id="toAdmin1">管理员登录</span></div>
 </div>
 <div id="adminLoginBox" class="login" style="display:none">
-<header class="head"><div class="logo">MX</div><div><h1>留言板</h1><div class="sub">朋友圈 · 深蓝黑统一风格</div></div></header>
+<header class="head"><div class="logo">MX</div><div><h1>留言板</h1></div></header>
 <section class="card">
 <h3>管理员登录</h3>
 <input id="adminUser" placeholder="用户名" autocomplete="username">
