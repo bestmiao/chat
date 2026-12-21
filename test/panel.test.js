@@ -39,13 +39,17 @@ const post = (path, body, cookie) => call(path, {
 });
 const cookieOf = (r) => (r.headers.get("set-cookie") || "").split(";")[0];
 
-// 首页旧样式
+// 首页统一深蓝黑样式
 let r = await call("/");
 let html = await r.text();
 ok(r.status === 200 && html.includes("<title>bestmiao</title>"), "首页标题 bestmiao");
-ok(html.includes("管") && html.includes("发表评论：") && html.includes("••"), "旧样式:管头像/发表评论/••");
-ok(html.includes("linear-gradient(180deg,#8ec5fc"), "旧样式:蓝绿渐变封面");
-ok(html.includes(".replies:before"), "旧样式:灰色评论气泡小三角");
+ok(html.includes("管") && html.includes("发表评论：") && html.includes("••"), "朋友圈版式:管头像/发表评论/••");
+ok(html.includes("留言板") && html.includes("朋友圈 · 深蓝黑统一风格") && html.includes('<div class="logo">MX</div>'), "统一风格:MX图标框+留言板标题");
+ok(html.includes("<h3>输入密码</h3>") && html.includes('placeholder="访问密码"') && html.includes('id="viewLoginBtn">进入</button>'), "统一登录:输入密码/访问密码/进入(同SSH)");
+ok(html.includes("radial-gradient(900px 500px at 85% -10%,#14507e") && html.includes("linear-gradient(160deg,#081426,#0a1c30)"), "统一风格:深蓝黑渐变背景+右上光晕");
+ok(html.includes("linear-gradient(90deg,#0e7490,#1d6fb8)"), "统一风格:蓝渐变按钮");
+ok(!html.includes("#8ec5fc") && !html.includes("#07c160") && !html.includes("background:#fff"), "统一风格:无旧浅色/微信绿残留");
+ok(html.includes(".replies:before") && html.includes("border-bottom:6px solid #0a1a2b"), "评论气泡小三角改深蓝黑");
 ok(html.includes('id="toAdmin1"') && html.includes('id="toAdmin2"') && html.includes('el("toAdmin2").onclick'), "管理员登录入口:密码页+留言板内都有");
 ok((r.headers.get("cache-control") || "").includes("no-store"), "首页不缓存,刷新拿新版");
 // 页面内嵌脚本可解析

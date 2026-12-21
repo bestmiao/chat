@@ -248,103 +248,122 @@ const HTML = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>bestmiao</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:#fff;color:#1a1a1a}
-a{color:#576b95;text-decoration:none}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;font-family:system-ui,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:radial-gradient(900px 500px at 85% -10%,#14507e 0,transparent 60%),linear-gradient(160deg,#081426,#0a1c30);color:#e8f2f8;min-height:100vh;overflow-x:hidden}
+a{color:#5fd4f2;text-decoration:none}
 .wrap{max-width:600px;margin:0 auto}
+.head{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+.logo{width:52px;height:52px;border-radius:14px;background:rgba(16,60,92,.8);border:1px solid #1f6f9e;color:#5fd4f2;font-size:22px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none}
+h1{font-size:24px;margin:0}
+.sub{color:#8fb3c7;font-size:13px;margin-top:2px}
+.card{background:rgba(16,38,60,.85);border:1px solid #1f425f;border-radius:16px;padding:16px}
 .coverwrap{position:relative;height:200px}
-.cover{position:relative;height:100%;background:linear-gradient(180deg,#8ec5fc 0%,#a8e0b4 100%);overflow:hidden}
-.cover .sun{position:absolute;top:24px;right:64px;width:56px;height:56px;border-radius:50%;background:rgba(255,244,200,.95)}
-.cover .hill{position:absolute;border-radius:50%;background:rgba(255,255,255,.28)}
-.cover .hill.h1{width:340px;height:140px;left:-60px;bottom:-70px}
-.cover .hill.h2{width:280px;height:120px;right:-40px;bottom:-60px}
-.coverwrap .cav{position:absolute;right:16px;bottom:-30px;width:60px;height:60px;border-radius:8px;background:#e63946;color:#fff;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:700;border:2px solid #fff;z-index:2}
-.coverwrap .cname{position:absolute;right:90px;bottom:12px;color:#fff;font-size:17px;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,.35);z-index:2}
+.cover{position:relative;height:100%;background:linear-gradient(135deg,#0b3556 0%,#0e5a7d 55%,#0e7490 100%);overflow:hidden}
+.cover .sun,.cover .hill{display:none}
+.coverwrap .cav{position:absolute;right:16px;bottom:-30px;width:60px;height:60px;border-radius:10px;background:#e63946;color:#fff;display:flex;align-items:center;justify-content:center;font-size:28px;font-weight:700;border:2px solid #0a1c30;z-index:2}
+.coverwrap .cname{position:absolute;right:90px;bottom:12px;color:#fff;font-size:17px;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,.45);z-index:2}
 .feed{padding:44px 16px 40px}
-.post{margin-bottom:8px}
-.post textarea{width:100%;border:0;outline:none;resize:vertical;font-size:15px;font-family:inherit;line-height:1.6;min-height:64px;background:transparent}
-.attach{display:block;border:1.5px dashed #d0d0d8;border-radius:8px;text-align:center;padding:12px;color:#666;font-size:14px;cursor:pointer;margin:8px 0}
+.post{margin-bottom:12px;background:rgba(16,38,60,.85);border:1px solid #1f425f;border-radius:16px;padding:16px}
+.post textarea{width:100%;border:0;outline:none;resize:vertical;font-size:16px;font-family:inherit;line-height:1.6;min-height:64px;background:transparent;color:#e8f2f8}
+.post textarea::placeholder{color:#8fb3c7}
+.attach{display:block;border:1.5px dashed #27506e;border-radius:10px;text-align:center;padding:12px;color:#8fb3c7;font-size:14px;cursor:pointer;margin:8px 0;background:#0a1a2b}
 .tools{display:flex;gap:8px;margin:8px 0}
 .tools .attach{flex:1;margin:0}
-.emobtn{flex:none;width:44px;border:1.5px dashed #d0d0d8;border-radius:8px;background:#fff;font-size:20px;cursor:pointer}
+.emobtn{flex:none;width:44px;border:1.5px dashed #27506e;border-radius:10px;background:#0a1a2b;font-size:20px;cursor:pointer;color:#e8f2f8}
 #commentBar .emobtn{width:38px;border:0;background:transparent;font-size:22px;padding:0}
-#emojiPanel{position:fixed;z-index:60;background:#fff;border:1px solid #e0e0e0;border-radius:12px;box-shadow:0 4px 24px rgba(0,0,0,.18);padding:10px;width:288px;display:grid;grid-template-columns:repeat(8,1fr);gap:2px}
+#emojiPanel{position:fixed;z-index:60;background:#0d2238;border:1px solid #27506e;border-radius:12px;box-shadow:0 4px 24px rgba(0,0,0,.45);padding:10px;width:288px;max-width:calc(100vw - 16px);display:grid;grid-template-columns:repeat(8,1fr);gap:2px}
 #emojiPanel .emo{font-size:24px;text-align:center;padding:6px 0;cursor:pointer;border-radius:8px}
-#emojiPanel .emo:hover{background:#f0f0f0}
-.filelist{font-size:13px;color:#666;margin:0 0 8px}
+#emojiPanel .emo:hover{background:#16324a}
+.filelist{font-size:13px;color:#8fb3c7;margin:0 0 8px}
 .filelist div{padding:2px 0}
-.btn{width:100%;padding:13px;border:0;border-radius:8px;background:#07c160;color:#fff;font-size:16px;font-weight:700;cursor:pointer}
+.btn{width:100%;padding:13px;border:0;border-radius:10px;background:linear-gradient(90deg,#0e7490,#1d6fb8);color:#fff;font-size:16px;font-weight:700;cursor:pointer;min-height:48px}
 .btn:disabled{opacity:.6}
-.msg{display:flex;gap:10px;padding:16px 0;border-bottom:1px solid #ededed}
-.msg .av{width:40px;height:40px;border-radius:6px;flex:none;background:#e63946;color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:700}
+.msg{display:flex;gap:10px;padding:16px;margin-bottom:12px;background:rgba(16,38,60,.85);border:1px solid #1f425f;border-radius:16px}
+.msg .av{width:40px;height:40px;border-radius:8px;flex:none;background:#e63946;color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:700}
 .msg .bd{flex:1;min-width:0}
-.msg .nick{color:#576b95;font-size:15px;font-weight:700}
-.msg .text{font-size:15px;line-height:1.6;white-space:pre-wrap;word-break:break-word;margin-top:2px}
+.msg .nick{color:#5fd4f2;font-size:15px;font-weight:700}
+.msg .text{font-size:15px;line-height:1.6;white-space:pre-wrap;word-break:break-word;margin-top:2px;color:#e8f2f8}
 .msg .pics{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
-.msg .pics img{border-radius:4px;cursor:pointer;object-fit:cover;display:block}
-.msg .pics.one img{width:200px;height:133px}
+.msg .pics img{border-radius:8px;cursor:pointer;object-fit:cover;display:block}
+.msg .pics.one img{width:200px;max-width:100%;height:133px}
 .msg .pics.two img{width:calc(50% - 3px);aspect-ratio:1}
 .msg .pics.three img{width:calc(33.333% - 4px);aspect-ratio:1}
-.msg .file{display:inline-block;margin-top:8px;background:#f7f7f7;border-radius:6px;padding:8px 12px;color:#576b95;font-size:14px}
-.msg .meta{display:flex;justify-content:space-between;align-items:center;margin-top:8px;color:#9a9aa5;font-size:12px}
-.msg .meta button{background:none;border:0;color:#576b95;font-size:12px;cursor:pointer;padding:0}
+.msg .file{display:inline-block;margin-top:8px;background:#0a1a2b;border:1px solid #27506e;border-radius:8px;padding:8px 12px;color:#5fd4f2;font-size:14px}
+.msg .meta{display:flex;justify-content:space-between;align-items:center;margin-top:8px;color:#8fb3c7;font-size:12px}
+.msg .meta button{background:none;border:0;color:#5fd4f2;font-size:12px;cursor:pointer;padding:0}
 .msg .meta .mact button{margin-left:12px}
-.msg .editbox{width:100%;border:0;outline:none;resize:vertical;font-size:15px;font-family:inherit;line-height:1.6;min-height:64px;background:#f7f7f7;border-radius:8px;padding:10px;margin-top:2px}
+.msg .editbox{width:100%;border:1px solid #27506e;outline:none;resize:vertical;font-size:16px;font-family:inherit;line-height:1.6;min-height:64px;background:#0a1a2b;color:#e8f2f8;border-radius:10px;padding:10px;margin-top:2px}
 .msg .editbtns{display:flex;gap:8px;margin-top:8px}
-.msg .editbtns button{border:0;border-radius:8px;padding:8px 18px;font-size:14px;font-weight:700;cursor:pointer}
-.msg .editbtns .esave{background:#07c160;color:#fff}
-.msg .editbtns .ecancel{background:#f7f7f7;color:#555}
+.msg .editbtns button{border:0;border-radius:8px;padding:8px 18px;font-size:14px;font-weight:700;cursor:pointer;min-height:40px}
+.msg .editbtns .esave{background:linear-gradient(90deg,#0e7490,#1d6fb8);color:#fff}
+.msg .editbtns .ecancel{background:#16324a;color:#e8f2f8}
 .morewrap{position:relative;display:inline-block}
-.msg .meta .mact .morebtn{background:#ededed;border-radius:4px;padding:3px 10px;font-size:13px;color:#555;letter-spacing:2px;line-height:1.2}
-.msg .meta .morepop{position:absolute;right:0;bottom:calc(100% + 8px);background:#4c4c4c;border-radius:6px;padding:4px 0;white-space:nowrap;z-index:10;box-shadow:0 2px 12px rgba(0,0,0,.2)}
-.msg .meta .morepop button{background:none;border:0;color:#fff;font-size:14px;padding:8px 18px;cursor:pointer}
-.replies{position:relative;background:#f7f7f7;border-radius:4px;padding:6px 10px;margin-top:14px}
-.replies:before{content:"";position:absolute;top:-6px;left:14px;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:6px solid #f7f7f7}
-.reply{font-size:14px;line-height:1.6;padding:3px 0;word-break:break-word}
-.reply .rnick{color:#576b95;font-weight:700}
-.reply .rdel{background:none;border:0;color:#576b95;font-size:12px;cursor:pointer;padding:0;margin-left:4px}
-#commentBar{position:fixed;left:0;right:0;bottom:0;z-index:40;background:#f7f7f7;border-top:1px solid #e5e5e5;padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+.msg .meta .mact .morebtn{background:#16324a;border-radius:6px;padding:3px 10px;font-size:13px;color:#cfe6f2;letter-spacing:2px;line-height:1.2}
+.msg .meta .morepop{position:absolute;right:0;bottom:calc(100% + 8px);background:#0d2238;border:1px solid #27506e;border-radius:8px;padding:4px 0;white-space:nowrap;z-index:10;box-shadow:0 2px 12px rgba(0,0,0,.4)}
+.msg .meta .morepop button{background:none;border:0;color:#e8f2f8;font-size:14px;padding:8px 18px;cursor:pointer}
+.replies{position:relative;background:#0a1a2b;border-radius:8px;padding:6px 10px;margin-top:14px}
+.replies:before{content:"";position:absolute;top:-6px;left:14px;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:6px solid #0a1a2b}
+.reply{font-size:14px;line-height:1.6;padding:3px 0;word-break:break-word;color:#e8f2f8}
+.reply .rnick{color:#5aa9e6;font-weight:700}
+.reply .rdel{background:none;border:0;color:#5fd4f2;font-size:12px;cursor:pointer;padding:0;margin-left:4px}
+#commentBar{position:fixed;left:0;right:0;bottom:0;z-index:40;background:rgba(8,20,38,.96);border-top:1px solid #1f425f;padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
 #commentBar .cinner{max-width:600px;margin:0 auto;display:flex;gap:8px;align-items:center}
-#commentBar input{border:0;background:#fff;border-radius:6px;padding:10px;font-size:15px;outline:none;font-family:inherit}
-#commentBar .cnick-in{width:72px;flex:none}
+#commentBar input{border:1px solid #27506e;background:#0a1a2b;color:#e8f2f8;border-radius:10px;padding:10px;font-size:16px;outline:none;font-family:inherit;min-height:44px}
+#commentBar input::placeholder{color:#8fb3c7}
+#commentBar .cnick-in{width:76px;flex:none}
 #commentBar .ctext-in{flex:1;min-width:0}
-#commentBar .csend{flex:none;width:60px;border:0;border-radius:6px;background:#e9e9e9;color:#b2b2b2;font-size:15px;padding:10px 0;cursor:pointer}
-#commentBar .csend.on{background:#07c160;color:#fff}
+#commentBar .csend{flex:none;width:64px;border:0;border-radius:10px;background:#16324a;color:#8fb3c7;font-size:15px;font-weight:700;padding:10px 0;cursor:pointer;min-height:44px}
+#commentBar .csend.on{background:linear-gradient(90deg,#0e7490,#1d6fb8);color:#fff}
 body.comment-open .feed{padding-bottom:96px}
-.login{padding:56px 24px 0;text-align:center}
-.login .av{width:90px;height:90px;border-radius:16px;margin:0 auto;background:#e63946;color:#fff;display:flex;align-items:center;justify-content:center;font-size:42px;font-weight:700}
-.login .nm{font-size:17px;font-weight:700;margin:14px 0 32px}
-.login input{width:100%;padding:14px;border:0;border-radius:10px;background:#f7f7f7;font-size:16px;outline:none;margin-bottom:12px}
-.login .err{color:#e63946;min-height:20px;font-size:14px}
-.foot{text-align:center;color:#9a9aa5;font-size:14px;padding:24px 0 40px}
+.login{max-width:460px;margin:0 auto;padding:28px 16px calc(24px + env(safe-area-inset-bottom))}
+.login .card{margin-top:8px}
+.login h3{margin:0 0 14px;font-size:18px}
+.login input{width:100%;padding:10px 12px;border:1px solid #27506e;border-radius:10px;background:#0a1a2b;color:#e8f2f8;font-size:16px;outline:none;margin-bottom:12px;min-height:48px;font-family:inherit}
+.login input::placeholder{color:#8fb3c7}
+.login input:focus{border-color:#1f6f9e}
+.login .err{color:#ff8a8a;min-height:20px;font-size:14px;margin-top:8px}
+.foot{text-align:center;color:#8fb3c7;font-size:14px;padding:24px 0 40px}
 .foot span{cursor:pointer;margin:0 8px}
-.setrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid #ededed;font-size:14px}
-.setrow input{flex:1;min-width:0}
-.setrow button{border:1px solid #d0d0d8;background:#fff;border-radius:6px;padding:6px 10px;font-size:13px;cursor:pointer}
+.login .foot span{color:#5fd4f2}
+.boardfoot{display:flex;justify-content:space-between;align-items:center;text-align:left}
+.boardfoot span{margin:0}
+.boardfoot #toAdmin2,.boardfoot #toSettings{color:#5fd4f2}
+#settingsBox{background:rgba(16,38,60,.85);border:1px solid #1f425f;border-radius:16px;padding:6px 16px;margin-bottom:12px}
+.setrow{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid #1f425f;font-size:14px;flex-wrap:wrap}
+.setrow:last-child{border-bottom:0}
+.setrow input{flex:1;min-width:120px;background:#0a1a2b;border:1px solid #27506e;color:#e8f2f8;border-radius:8px;padding:8px;font-size:16px;font-family:inherit}
+.setrow button{border:0;background:#16324a;color:#e8f2f8;border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer;min-height:40px}
 .viewer{position:fixed;inset:0;background:rgba(0,0,0,.9);display:flex;align-items:center;justify-content:center;z-index:50}
 .viewer img{max-width:92vw;max-height:92vh}
-.empty{text-align:center;color:#9a9aa5;padding:40px 0;font-size:14px}
-@media (max-width:600px){.coverwrap{height:52vw}.feed{padding-top:40px}}
+.empty{text-align:center;color:#8fb3c7;padding:40px 0;font-size:14px}
+@media (max-width:600px){.coverwrap{height:52vw}.feed{padding:40px 12px 40px}.login{padding-top:20px}}
 </style>
 </head>
 <body>
 <div class="wrap">
 <div id="loginBox" class="login" style="display:none">
-<input type="password" id="viewPw" placeholder="密码" autocomplete="current-password">
+<header class="head"><div class="logo">MX</div><div><h1>留言板</h1><div class="sub">朋友圈 · 深蓝黑统一风格</div></div></header>
+<section class="card">
+<h3>输入密码</h3>
+<input type="password" id="viewPw" placeholder="访问密码" autocomplete="current-password">
 <button class="btn" id="viewLoginBtn">进入</button>
 <div class="err" id="viewErr"></div>
+</section>
 <div class="foot"><span id="toAdmin1">管理员登录</span></div>
 </div>
 <div id="adminLoginBox" class="login" style="display:none">
-<div class="av"><span>管</span></div>
-<div class="nm">admin</div>
+<header class="head"><div class="logo">MX</div><div><h1>留言板</h1><div class="sub">朋友圈 · 深蓝黑统一风格</div></div></header>
+<section class="card">
+<h3>管理员登录</h3>
 <input id="adminUser" placeholder="用户名" autocomplete="username">
-<input type="password" id="adminPw" placeholder="密码" autocomplete="current-password">
-<button class="btn" id="adminLoginBtn">登录</button>
+<input type="password" id="adminPw" placeholder="访问密码" autocomplete="current-password">
+<button class="btn" id="adminLoginBtn">进入</button>
 <div class="err" id="adminErr"></div>
+</section>
 <div class="foot"><span id="backLink">返回</span></div>
 </div>
 <div id="board" style="display:none">
@@ -369,7 +388,7 @@ body.comment-open .feed{padding-bottom:96px}
 <div class="setrow">昵称 <input type="text" id="nickInput" maxlength="20" placeholder="admin"><button id="saveNick">保存</button><button id="delNick">恢复默认</button></div>
 </div>
 <div id="list"></div>
-<div class="foot"><span id="toAdmin2" style="display:none">管理员登录</span><span id="toSettings" style="display:none">头像设置</span><span id="logoutBtn">退出</span></div>
+<div class="foot boardfoot"><span id="toAdmin2" style="display:none">管理员登录</span><span id="toSettings" style="display:none">头像设置</span><span id="logoutBtn">退出</span></div>
 </div>
 </div>
 </div>
@@ -438,7 +457,7 @@ function paintCover(){ if(!HAS_COVER) return; var c=document.querySelector(".cov
 function preload(url, cb){ var im=new Image(); im.onload=function(){ cb(true); }; im.onerror=function(){ cb(false); }; im.src=url; }
 preload("/api/avatar", function(ok){ HAS_AV=ok; paintAvatars(); });
 preload("/api/cover", function(ok){ HAS_COVER=ok; paintCover(); });
-function show(id){ var ids=["loginBox","adminLoginBox","board"]; for(var i=0;i<ids.length;i++) el(ids[i]).style.display = ids[i]===id ? "block" : "none"; if(id!=="board" && typeof closeComment==="function") closeComment(); }
+function show(id){ var ids=["loginBox","adminLoginBox","board"]; for(var i=0;i<ids.length;i++) el(ids[i]).style.display = ids[i]===id ? "block" : "none"; if(id!=="board" && typeof closeComment==="function") closeComment(); if(id==="loginBox") el("viewPw").focus(); if(id==="adminLoginBox") el("adminUser").focus(); }
 async function api(path, opts){ var r=await fetch(path, opts||{}); var d={}; try{ d=await r.json(); }catch(e){} return {status:r.status, data:d}; }
 async function checkLogin(){ var r=await api("/api/me"); if(r.data && r.data.role){ showBoard(r.data.role); } else { show("loginBox"); } }
 async function showBoard(role){ ROLE=role; show("board"); el("postBox").style.display = role==="admin" ? "block" : "none"; el("toSettings").style.display = role==="admin" ? "inline" : "none"; el("toAdmin2").style.display = role==="admin" ? "none" : "inline"; var nr=await api("/api/settings/nick"); if(nr.data && nr.data.nick) ADMIN_NICK=nr.data.nick; paintNick(); loadMsgs(); }
@@ -505,6 +524,7 @@ el("viewLoginBtn").onclick=async function(){
   else { el("viewErr").textContent=(r.data&&r.data.error)||"密码不对"; }
 };
 el("viewPw").addEventListener("keydown", function(e){ if(e.key==="Enter") el("viewLoginBtn").click(); });
+el("adminPw").addEventListener("keydown", function(e){ if(e.key==="Enter") el("adminLoginBtn").click(); });
 el("toAdmin1").onclick=function(){ show("adminLoginBox"); };
 el("toAdmin2").onclick=function(){ show("adminLoginBox"); };
 el("backLink").onclick=function(){ if(ROLE) showBoard(ROLE); else show("loginBox"); };
